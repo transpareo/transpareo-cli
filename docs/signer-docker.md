@@ -28,9 +28,9 @@ cosign verify ghcr.io/transpareo/transpareo-signer:latest \
 Pin an exact version in anything that runs unattended, so an
 upgrade is a change you make.
 
-## Keys
+## Key
 
-The image carries `transpareo` itself, so it can write the keys,
+The image carries `transpareo` itself, so it can write the key,
 but the entry point has to be moved aside for the one command:
 
 ```
@@ -42,11 +42,16 @@ docker run --rm --user "$(id -u):$(id -g)" \
   signer keygen --dir /keys
 ```
 
-`--user` gives you the two key files; without it the image's
-account owns them. Paste the public halves it prints into the BYOK
-form on the signing keys page, P-256 in the P-256 field and
-Ed25519 in the Ed25519 field. The private halves stay in
-`keys/`, mode 0600, and nothing uploads them.
+`--user` gives you the key file, `keys/p384.pem`; without it
+the image's account owns it. Paste the public half it prints
+into the field **P-384 public key (PEM)** on the signing keys
+page. The one key signs every passport and every other document
+the workspace signs. The private half stays in `keys/`, mode
+0600, and nothing uploads it.
+
+Release 2.0 is a breaking change: the image signs with one P-384
+key and reads neither `p256.pem` nor `ed25519.pem` of a 1.x
+image. [Upgrading from 1.x](#upgrading-from-1x) has the steps.
 
 ## Run it
 
@@ -67,8 +72,9 @@ from the address bar of the application manager.
 form, which the proxy in front replaces on the way in.
 `TRANSPAREO_SIGNER_LISTEN` defaults to `0.0.0.0:8443` in the
 image, and the port mapping keeps that reachable from the host
-only. The keys are read from `/keys`, which
-`TRANSPAREO_SIGNER_DIR` could move elsewhere.
+only. The key is read from `/keys/p384.pem`;
+`TRANSPAREO_SIGNER_DIR` moves the directory, and `--key <path>`
+after the image name names a key file under another name.
 
 The same as a compose file:
 
@@ -98,18 +104,18 @@ listening on `127.0.0.1:8443` the block is the same, and
 `proxy_set_header Host $host` matters just as much, because the
 platform signs each request for the registered host name.
 
-## The keys have to be readable
+## The key has to be readable
 
 The image runs as a non-root account, so a key file that only
 another account can read stops it before it serves anything:
 
 ```
-open /keys/p256.pem: permission denied
+open /keys/p384.pem: permission denied
 ```
 
-Either run with `--user` naming the owner of the keys, as above,
-or give the files to the image's account (uid 65532). In
-Kubernetes, mount them as a Secret with `defaultMode: 0400` and
+Either run with `--user` naming the owner of the key, as above,
+or give the file to the image's account (uid 65532). In
+Kubernetes, mount it as a Secret with `defaultMode: 0400` and
 set `runAsUser` and `fsGroup` in the pod's security context to
 the same id.
 
@@ -130,10 +136,29 @@ publish path, so an uptime monitor pointed at
 `https://signer.example.com/sign` expecting 405 tells you before
 a publish does.
 
-Upgrading is a pull and a recreate; the keys are a volume and
-stay put. Rotating them: generate a new pair into a second
-directory, paste the new public halves into the BYOK form, then
-point the volume at the new directory and recreate the
-container. Do the last two steps back to back, because between
-them the platform holds the new public keys while the endpoint
-still signs with the old ones.
+Upgrading is a pull and a recreate; the key is on a volume and
+stays put. Rotating it: generate a new key into a second
+directory, paste the new public half into
+**P-384 public key (PEM)**, then point the volume at the new
+directory and recreate the container. Do the last two steps back
+to back, because between them the platform holds the new public
+key while the endpoint still signs with the old one.
+
+## Upgrading from 1.x
+
+A 1.x image read `p256.pem` and `ed25519.pem`. A 2.x image
+signs with one P-384 key and stops at start while the volume
+holds only the old files; the log says so. The platform changes
+in step: after its switch it refuses P-256 and Ed25519 keys, and
+the signing keys page has one field, **P-384 public key (PEM)**.
+
+1. Pull the 2.x image.
+2. Run the `keygen` command from [Key](#key) on the same `keys`
+   directory. It writes `p384.pem` beside the old files.
+3. Paste the public half it prints into
+   **P-384 public key (PEM)** and save.
+4. Recreate the container and press the test button.
+5. When the test passes, delete `p256.pem` and `ed25519.pem`.
+
+A container started with `--p256-key` or `--ed25519-key` stops
+with a message naming these steps. Remove both options.

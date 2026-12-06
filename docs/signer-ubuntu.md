@@ -35,21 +35,25 @@ endpoint, four things: the system account `transpareo-signer`,
 the key directory `/etc/transpareo/signer` readable by that
 account only, the systemd unit `transpareo-signer`, and the
 settings file `/etc/transpareo/signer.env`. The unit is not
-enabled and not started, because the keys do not exist yet. An
+enabled and not started, because the key does not exist yet. An
 upgrade keeps the settings file as you edited it.
 
-## Keys
+## Key
 
 ```
 sudo -u transpareo-signer transpareo signer keygen --dir /etc/transpareo/signer
 ```
 
-This writes `p256.pem` and `ed25519.pem` into that directory,
-readable by the service account only, and prints the two public
-halves. Paste them into the BYOK form on the signing keys page,
-the P-256 key in the P-256 field and the Ed25519 key in the
-Ed25519 field. The private halves stay on this server. Nothing
-uploads them, and the platform never asks for them.
+This writes `p384.pem` into that directory, readable by the
+service account only, and prints the public half. Paste it into
+the field **P-384 public key (PEM)** on the signing keys page.
+The one key signs every passport and every other document the
+workspace signs. The private half stays on this server. Nothing
+uploads it, and the platform never asks for it.
+
+A server that ran a 1.x signer has `p256.pem` and `ed25519.pem`
+in that directory. A 2.x signer reads neither; the steps are
+under [Upgrading from 1.x](#upgrading-from-1x) below.
 
 ## Configure
 
@@ -140,9 +144,9 @@ time and the outcome. Never a key, never a body.
 
 Enter `https://signer.example.com/sign` in the BYOK form and
 press the test button. It round-trips both request shapes and
-verifies the answers against the public keys you pasted in. A
-pass means the endpoint is reachable and that those public keys
-belong to the private keys on this server, so a publish will not
+verifies the answers against the public key you pasted in. A
+pass means the endpoint is reachable and that this public key
+belongs to the private key on this server, so a publish will not
 fail verification later.
 
 ## Operating it
@@ -153,22 +157,23 @@ monitor at `https://signer.example.com/sign` and expect 405: the
 endpoint refuses anything but POST before it looks at a
 signature, so the check needs no credentials.
 
-Rotating the keys: stage a new pair beside the old one, paste
-the new public halves into the BYOK form, move them into place
-and restart. Do the last two steps back to back, because between
-them the platform holds the new public keys while the endpoint
-still signs with the old ones. Passports signed with the old
-keys stay verifiable: their public halves are published for
+Rotating the key: stage a new one beside the old one, paste the
+new public half into **P-384 public key (PEM)**, move the file
+into place and restart. Do the last two steps back to back,
+because between them the platform holds the new public key while
+the endpoint still signs with the old one. Passports signed with
+the old key stay verifiable: its public half is published for
 good.
 
 ```
+sudo install -d -o transpareo-signer -m 700 /etc/transpareo/signer-next
 sudo -u transpareo-signer transpareo signer keygen --dir /etc/transpareo/signer-next
-sudo mv /etc/transpareo/signer-next/*.pem /etc/transpareo/signer/
+sudo mv /etc/transpareo/signer-next/p384.pem /etc/transpareo/signer/
 sudo systemctl restart transpareo-signer
 ```
 
-The old pair is gone once you overwrite it, so keep a copy
-until the test button passes on the new keys.
+The old key is gone once you overwrite it, so keep a copy until
+the test button passes on the new one.
 
 Upgrading: install the new package and restart the service. The
 settings file survives.
@@ -177,6 +182,34 @@ settings file survives.
 sudo apt install ./transpareo_<version>_amd64.deb
 sudo systemctl restart transpareo-signer
 ```
+
+## Upgrading from 1.x
+
+Release 2.0 is a breaking change: the signer signs with one
+P-384 key and reads neither `p256.pem` nor `ed25519.pem`. The
+platform changes in step. After its switch it refuses P-256 and
+Ed25519 keys, and the signing keys page has one field,
+**P-384 public key (PEM)**. After the package upgrade the
+service stops at start, and the journal says the directory holds
+the key files of an earlier signer, until the new key exists.
+
+```
+sudo apt install ./transpareo_<version>_amd64.deb
+sudo -u transpareo-signer transpareo signer keygen --dir /etc/transpareo/signer
+sudo systemctl restart transpareo-signer
+```
+
+`keygen` writes `p384.pem` beside the old files and prints the
+public half. Paste it into **P-384 public key (PEM)**, save, and
+press the test button. When it passes, delete the old files:
+
+```
+sudo rm /etc/transpareo/signer/p256.pem /etc/transpareo/signer/ed25519.pem
+```
+
+A unit you changed to pass `--p256-key` or `--ed25519-key` stops
+with a message naming these steps. Remove both options; `--key`
+names a key file outside the key directory.
 
 ## When something fails
 
@@ -197,15 +230,17 @@ sudo systemctl restart transpareo-signer
   firewall or the certificate, in that order.
   `curl -i https://signer.example.com/sign` from elsewhere
   should answer 405.
-- **The test says the keys do not match.** The public keys in
-  the form are not the halves of the private keys the service
-  uses. Print the halves it holds and paste them again:
+- **"earlier signer" in the journal, the service does not
+  start.** The key directory holds the files of a 1.x signer and
+  no `p384.pem`. Follow [Upgrading from 1.x](#upgrading-from-1x).
+- **The test says the key does not match.** The public key in
+  the form is not the half of the private key the service uses.
+  Print the half it holds and paste it again:
 
   ```
-  sudo -u transpareo-signer openssl pkey -pubout -in /etc/transpareo/signer/p256.pem
-  sudo -u transpareo-signer openssl pkey -pubout -in /etc/transpareo/signer/ed25519.pem
+  sudo -u transpareo-signer openssl pkey -pubout -in /etc/transpareo/signer/p384.pem
   ```
 
-  `keygen` prints them only when it makes them, and it refuses
+  `keygen` prints it only when it makes the key, and it refuses
   to overwrite an existing key without `--force`, so this is the
-  way to read them back.
+  way to read it back.

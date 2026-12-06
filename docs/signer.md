@@ -1,30 +1,72 @@
 # Signing endpoint
 
-A workspace that brings its own keys (BYOK) signs its passports
+A workspace that brings its own key (BYOK) signs its passports
 itself. The platform holds no private half: at publish time it
 sends what is to be signed to an HTTPS endpoint the workspace
 runs, reads the signatures back, assembles the proof and
-verifies it against the public keys the workspace registered.
+verifies it against the public key the workspace registered.
 `transpareo signer` is the reference implementation of that
-endpoint, so a workspace does not have to write one. The keys
-never leave the machine it runs on.
+endpoint, so a workspace does not have to write one. The key
+never leaves the machine it runs on.
 
-## Keys
+The signer holds one key, on the curve P-384. It signs every
+passport and every other document the workspace signs.
+
+Release 2.0 is a breaking change for the signer: it signs with a
+P-384 key only. A signer of a 1.x release held a P-256 and an
+Ed25519 key, and neither works with 2.0.
+[Moving from a 1.x signer](#moving-from-a-1x-signer) has the
+steps.
+
+## Key
 
 ```
 transpareo signer keygen
 ```
 
-writes `p256.pem` and `ed25519.pem` (PKCS#8, readable by their
-owner only) under `~/.config/transpareo/signer`, or under
-`--dir`, and prints the two public keys as PEM. Paste them into
-the BYOK form of the application manager, one per curve: the
-P-256 key signs the passport's selective-disclosure proof, the
-Ed25519 key the whole-document proofs of component library
-entries and the other artefacts. An existing key file is kept
-unless `--force` is given. Keys are files, because the endpoint
-is a daemon on a server, where the
-desktop keyrings the tool otherwise uses are not available.
+writes `p384.pem` (PKCS#8, readable by its owner only) under
+`~/.config/transpareo/signer`, or under `--dir`, and prints the
+public key as PEM. Paste it into the field
+**P-384 public key (PEM)** on the signing keys page of the
+application manager. An existing key file is kept unless
+`--force` is given. `--json` prints
+`{"p384": {"path": ..., "publicKey": ...}}` for a script. The key
+is a file, because the endpoint is a daemon on a server, where
+the desktop keyrings the tool otherwise uses are not available.
+
+A P-384 key made elsewhere works too, as PKCS#8 or SEC 1 PEM:
+
+```
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out p384.pem
+openssl pkey -pubout -in p384.pem
+```
+
+## Moving from a 1.x signer
+
+A 1.x signer wrote `p256.pem` and `ed25519.pem`, and the
+workspace registered both public keys. A 2.x signer reads
+neither file. The platform changes in step: after its switch it
+refuses P-256 and Ed25519 keys, and the signing keys page has
+one field, **P-384 public key (PEM)**. A workspace that still
+has only its old keys registered cannot publish until the new
+key is in place.
+
+1. Install the 2.x release on the signer host.
+2. Run `transpareo signer keygen` with the `--dir` the endpoint
+   uses. It writes `p384.pem` beside the old files and leaves
+   them alone.
+3. Paste the public key it prints into
+   **P-384 public key (PEM)** and save.
+4. Restart the endpoint and press the test button on the
+   signing keys page.
+5. When the test passes, delete `p256.pem` and `ed25519.pem`.
+
+Three things stop a 2.x signer at start, each with a message
+that names these steps: a key directory that holds only the old
+files, a `p384.pem` or `--key` file that holds a P-256 or
+Ed25519 key, and the options `--p256-key` and `--ed25519-key`,
+which went with 2.0. Name a key file outside the key directory
+with `--key`.
 
 ## Serving
 
@@ -33,7 +75,7 @@ transpareo signer serve --platform-key platform.pem
 ```
 
 listens on `127.0.0.1:8443` and serves `/sign`. Every request is
-checked before a key is touched: the platform's Ed25519 signature
+checked before the key is touched: the platform's Ed25519 signature
 over the request (`X-Master-Signature`, with `X-Master-Timestamp`
 and `X-Master-Nonce`), the timestamp within five minutes, the
 nonce never seen before. A request that fails answers 401 and is
@@ -81,17 +123,17 @@ endpoint serves, `/sign` by default, and keep the clocks of the
 signer host in step with the world: a timestamp more than five
 minutes off is refused.
 
-`--listen` and `--path` change the address and the route;
-`--dir` is the directory the key files sit in, and `--p256-key`
-and `--ed25519-key` name them one by one when they are not
-under one directory. One line per request goes to standard
-error: the kind, the elapsed time and the outcome, never a key
-and never a body.
+`--listen` and `--path` change the address and the route.
+`--dir` is the directory `keygen` wrote `p384.pem` to. `--key`
+names the key file itself, under any name, and wins over
+`--dir`. One line per request goes to standard error: the kind,
+the elapsed time and the outcome, never a key and never a body.
 
-A setting the command line leaves out is read from the
-environment: `TRANSPAREO_PLATFORM_KEY`, `TRANSPAREO_SIGNER_HOST`,
-`TRANSPAREO_SIGNER_LISTEN` and `TRANSPAREO_SIGNER_DIR`. An
-option always wins over the variable. This is how the systemd
+Four settings are read from the environment when the command
+line leaves them out: `TRANSPAREO_PLATFORM_KEY`,
+`TRANSPAREO_SIGNER_HOST`, `TRANSPAREO_SIGNER_LISTEN` and
+`TRANSPAREO_SIGNER_DIR`. An option always wins over the
+variable. This is how the systemd
 unit of the packages and the container image are configured, and
 it keeps the endpoint's settings out of the process list.
 
@@ -110,7 +152,7 @@ The deb, rpm and apk packages carry a systemd unit,
 settings, and a post-install script that creates the
 `transpareo-signer` account and the key directory
 `/etc/transpareo/signer`. The package neither enables nor
-starts the unit: the keys come first.
+starts the unit: the key comes first.
 [Running the signer on Ubuntu](signer-ubuntu.md) is the
 runbook, from the package to the test button, with nginx in
 front terminating TLS. The systemd and nginx parts are the same
@@ -119,7 +161,7 @@ on Debian.
 `ghcr.io/transpareo/transpareo-signer` is the same endpoint as a
 container image, built from the same release for amd64 and
 arm64 on a distroless base, signed with Sigstore like the
-release checksums. The keys are a mounted volume and the
+release checksums. The key is on a mounted volume and the
 settings are the same variables.
 [Running the signer in a container](signer-docker.md) covers
 the run, a compose file, the Kubernetes details and the file
@@ -131,25 +173,27 @@ the host name of it.
 
 ## What is signed
 
-Two request shapes arrive on the one route, both JSON.
+Two request shapes arrive on the one route, both JSON. The one
+P-384 key answers both. Every signature is ECDSA on P-384 with
+SHA-384 (ES384), 96 bytes: r, then s.
 
-Whole-document signatures (`eddsa-jcs-2022`): the platform sends
+Whole-document signatures (`ecdsa-jcs-2019`): the platform sends
 snapshots, each a canonical document and one or more proof
 configurations. For every configuration the endpoint signs
-SHA-256 of the configuration in JSON Canonicalization Scheme
-form (RFC 8785) followed by SHA-256 of the document, with the
-Ed25519 key, and answers the signatures base58btc behind a `z`,
-in order.
+SHA-384 of the configuration in JSON Canonicalization Scheme
+form (RFC 8785) followed by SHA-384 of the document, and answers
+the signatures base58btc behind a `z`, in order. A configuration
+that names another cryptosuite is refused.
 
 A base proof (`ecdsa-sd-2023`): the platform sends the proof
-hash, the mandatory hash and the non-mandatory statements of a
-passport. The endpoint generates a P-256 key for this one proof,
-signs every statement with it, signs the tuple of proof hash,
-proof-scoped public key and mandatory hash with the workspace's
-P-256 key, and answers the three components base64. The
-proof-scoped key is discarded after the answer. The platform
-does the canonicalisation and the proof assembly; the endpoint
-never sees the passport.
+hash and the mandatory hash, 48 bytes each, and the
+non-mandatory statements of a passport. The endpoint generates a
+P-384 key for this one proof, signs every statement with it,
+signs the tuple of proof hash, proof-scoped public key and
+mandatory hash with the workspace key, and answers the three
+components base64. The proof-scoped key is discarded after the
+answer. The platform does the canonicalisation and the proof
+assembly; the endpoint never sees the passport.
 
 The Go package `pkg/transpareo/signer` carries both, with the
 request verifier and an `http.Handler`, for a workspace that
@@ -159,9 +203,9 @@ embeds the endpoint in a program of its own.
 
 The signing keys page of the application manager has a test
 that round-trips both shapes against the registered endpoint and
-verifies the answers against the registered public keys. A pass
-proves the endpoint is reachable and that the public keys on
-file match the private keys behind it, so a publish will not
+verifies the answers against the registered public key. A pass
+proves the endpoint is reachable and that the public key on
+file matches the private key behind it, so a publish will not
 fail verification later.
 
 ## Not a tool for assistants

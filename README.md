@@ -158,7 +158,7 @@ Linux packages: the deb, rpm and apk packages and the tar.gz
 archives are on the
 [releases page](https://github.com/transpareo/transpareo-cli/releases).
 The three packages also carry the signing endpoint as a systemd
-service, for a workspace that holds its own keys.
+service, for a workspace that holds its own key.
 
 Windows, with Scoop, from the
 [transpareo/scoop-bucket](https://github.com/transpareo/scoop-bucket)
@@ -311,31 +311,42 @@ credentials confined to one passport for a day. All of it in
 
 ## Signing endpoint
 
-A workspace that brings its own keys (BYOK) signs its passports
+A workspace that brings its own key (BYOK) signs its passports
 itself. The platform holds no private half: at publish time it
 sends what is to be signed to an HTTPS endpoint the workspace
 runs, reads the signatures back, assembles the proof and
-verifies it against the public keys the workspace registered.
+verifies it against the public key the workspace registered.
 `transpareo signer` is that endpoint, so a workspace does not
 have to write one.
 
-`transpareo signer keygen` writes the two keys, P-256 for the
-passport's selective-disclosure proof and Ed25519 for the
-whole-document proofs, and prints their public halves for the
-BYOK form of the application manager. `transpareo signer serve`
-runs the endpoint. Every request is checked before a key is
-touched: the platform's signature over the request, the
-timestamp within five minutes, the nonce never seen before. The
-keys never leave the machine, and no assistant can reach them:
-the signer is not an MCP tool and not part of the agent skill.
+`transpareo signer keygen` writes one P-384 key, `p384.pem`,
+which signs every passport and every other document the
+workspace signs, and prints its public half for the field
+**P-384 public key (PEM)** on the signing keys page of the
+application manager. `transpareo signer serve` runs the
+endpoint. Every request is checked before the key is touched:
+the platform's signature over the request, the timestamp within
+five minutes, the nonce never seen before. The key never leaves
+the machine, and no assistant can reach it: the signer is
+neither an MCP tool nor part of the agent skill.
+
+Release 2.0 is a breaking change for the signer. It signs with a
+P-384 key only; the P-256 and Ed25519 keys of a 1.x signer no
+longer work, and the options `--p256-key` and `--ed25519-key`
+went (`--key` names a key file). To move over, install 2.x, run
+`transpareo signer keygen`, paste the new public key into
+**P-384 public key (PEM)** and restart the endpoint. After its
+switch the platform refuses P-256 and Ed25519 keys.
+[docs/signer.md](docs/signer.md#moving-from-a-1x-signer) has the
+steps.
 
 The deb, rpm and apk packages install it as a service. They
 bring the systemd unit `transpareo-signer`, the settings file
 `/etc/transpareo/signer.env`, the system account
 `transpareo-signer`, and the key directory
 `/etc/transpareo/signer` that only that account can read. The
-package neither enables nor starts the unit, because the keys
-come first:
+package neither enables nor starts the unit, because the key
+comes first:
 
 ```
 sudo apt install ./transpareo_<version>_amd64.deb
@@ -351,16 +362,17 @@ forwards to. They are ordinary environment variables,
 `TRANSPAREO_PLATFORM_KEY`, `TRANSPAREO_SIGNER_HOST` and
 `TRANSPAREO_SIGNER_LISTEN`, which the endpoint reads for any
 setting the command line leaves out. An upgrade keeps the file
-as you edited it. Paste the two public keys into the BYOK form,
-put nginx or another proxy in front to terminate TLS, and press
-the test button on the signing keys page: it round-trips both
-request shapes and verifies the answers against the registered
-public keys, so a publish will not fail verification later.
+as you edited it. Paste the public key into
+**P-384 public key (PEM)**, put nginx or another proxy in front
+to terminate TLS, and press the test button on the signing keys
+page: it round-trips both request shapes and verifies the
+answers against the registered public key, so a publish will not
+fail verification later.
 
 For a workspace that runs containers instead, the same endpoint
 is `ghcr.io/transpareo/transpareo-signer`, built from the same
 release for amd64 and arm64, signed with Sigstore like the
-release checksums, with the keys as a mounted volume and those
+release checksums, with the key on a mounted volume and those
 same variables as its settings:
 
 ```
@@ -375,8 +387,8 @@ Three pages carry the rest.
 [docs/signer-ubuntu.md](docs/signer-ubuntu.md) is the runbook for
 Ubuntu with nginx and certbot, from the package to the test
 button: the proxy block that passes the registered Host through,
-the firewall, the uptime check, key rotation and what each
-failure in the journal means.
+the firewall, the uptime check, key rotation, the upgrade from
+1.x and what each failure in the journal means.
 [docs/signer-docker.md](docs/signer-docker.md) does the same for
 the image, with a compose file, the Kubernetes details and the
 file ownership a non-root image needs.
