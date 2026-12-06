@@ -28,7 +28,7 @@ func TestSignerKeygenWritesKeysAndPrintsPublicHalves(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("keygen: %d %s%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "P-384 public key") ||
+	if !strings.Contains(out, `"P-384 public key (PEM)"`) ||
 		strings.Count(out, "-----BEGIN PUBLIC KEY-----") != 1 {
 		t.Errorf("out = %s", out)
 	}
@@ -96,6 +96,38 @@ func TestSignerServeSignsAndStops(t *testing.T) {
 	if _, _, code := h.run("signer", "keygen", "--dir", dir); code != 0 {
 		t.Fatal("keygen failed")
 	}
+	serveAndSign(t, h, "--dir", dir)
+}
+
+// TestSignerServeReadsTheKeyItIsGiven proves --key names the key
+// file itself, under any name, and wins over --dir.
+func TestSignerServeReadsTheKeyItIsGiven(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	if _, _, code := h.run("signer", "keygen", "--dir", dir); code != 0 {
+		t.Fatal("keygen failed")
+	}
+	named := filepath.Join(t.TempDir(), "workspace.pem")
+	if err := os.Rename(filepath.Join(dir, "p384.pem"), named); err != nil {
+		t.Fatal(err)
+	}
+	serveAndSign(t, h, "--key", named, "--dir", dir)
+
+	missing := filepath.Join(dir, "elsewhere.pem")
+	out, errOut, code := h.run("signer", "serve", "--allow-unsigned",
+		"--key", missing)
+	message := errorMessage(t, out)
+	if code != 1 || !strings.Contains(message, missing) ||
+		!strings.Contains(message, "signer keygen") {
+		t.Errorf("a missing --key: %d %s%s", code, out, errOut)
+	}
+}
+
+// serveAndSign runs the endpoint on a free port with the platform
+// signature turned off and the key named by args, signs a
+// documents request through it, and stops it.
+func serveAndSign(t *testing.T, h *harness, args ...string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stderr := &syncBuffer{}
@@ -104,8 +136,8 @@ func TestSignerServeSignsAndStops(t *testing.T) {
 		ConfigDir: h.configDir, WorkDir: t.TempDir(), Stores: h.stores}
 	done := make(chan int, 1)
 	go func() {
-		done <- Main(ctx, app, []string{"signer", "serve", "--allow-unsigned",
-			"--listen", "127.0.0.1:0", "--dir", dir})
+		done <- Main(ctx, app, append([]string{"signer", "serve",
+			"--allow-unsigned", "--listen", "127.0.0.1:0"}, args...))
 	}()
 	url := waitForURL(t, stderr, done)
 	body := `{"snapshots":[{"kind":"test","body":"{}","proofs":[` +
@@ -150,13 +182,76 @@ func TestSignerServeNeedsKeysAndAPlatformKey(t *testing.T) {
 		t.Errorf("half a TLS pair: %d %s%s", code, out, errOut)
 	}
 
-	// The flags that named a P-256 and an Ed25519 key file are
-	// refused, and the refusal names the file serve reads.
-	for _, flag := range []string{"--p256-key", "--ed25519-key"} {
-		out, errOut, code = h.run("signer", "serve", "--allow-unsigned",
-			"--dir", t.TempDir(), flag, "named.pem")
-		if code != 2 || !strings.Contains(out, "p384.pem") {
-			t.Errorf("%s: %d %s%s", flag, code, out, errOut)
+}
+
+// TestSignerServeRefusesTheOptionsOfAnEarlierSigner proves a run
+// that still names a P-256 or an Ed25519 key file stops with the
+// steps to the new key, even when the option carries no value.
+func TestSignerServeRefusesTheOptionsOfAnEarlierSigner(t *testing.T) {
+	h := newHarness(t)
+	for _, option := range []string{"--p256-key=named.pem",
+		"--ed25519-key=named.pem", "--p256-key="} {
+		out, errOut, code := h.run("signer", "serve", "--allow-unsigned",
+			"--dir", t.TempDir(), option)
+		message := errorMessage(t, out)
+		for _, want := range []string{"signer keygen",
+			`"P-384 public key (PEM)"`, "signing keys page", "--key"} {
+			if code != 2 || !strings.Contains(message, want) {
+				t.Errorf("%s lacks %q: %d %s%s", option, want, code, out,
+					errOut)
+			}
+		}
+	}
+}
+
+// TestSignerServeRecognisesTheDirectoryOfAnEarlierSigner proves a
+// key directory that holds the two key files of an earlier signer
+// and no P-384 key stops serve with what it found and the steps
+// to the new key.
+func TestSignerServeRecognisesTheDirectoryOfAnEarlierSigner(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	for _, name := range []string{"p256.pem", "ed25519.pem"} {
+		err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, errOut, code := h.run("signer", "serve", "--allow-unsigned",
+		"--dir", dir)
+	message := errorMessage(t, out)
+	for _, want := range []string{"p256.pem", "ed25519.pem",
+		"signer keygen", `"P-384 public key (PEM)"`} {
+		if code != 1 || !strings.Contains(message, want) {
+			t.Errorf("lacks %q: %d %s%s", want, code, out, errOut)
+		}
+	}
+}
+
+// TestSignerHelpSpeaksOfOneKey proves the help of the three
+// commands names the one key file and the option for it, and
+// neither the key files nor the options of an earlier signer.
+func TestSignerHelpSpeaksOfOneKey(t *testing.T) {
+	h := newHarness(t)
+	var help string
+	for _, command := range [][]string{{"signer"}, {"signer", "keygen"},
+		{"signer", "serve"}} {
+		out, errOut, code := h.run(append(command, "--help")...)
+		if code != 0 {
+			t.Fatalf("%v --help: %d %s%s", command, code, out, errOut)
+		}
+		help += out + errOut
+	}
+	for _, want := range []string{"p384.pem", "--key string",
+		`"P-384 public key (PEM)"`, "every passport"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help lacks %q", want)
+		}
+	}
+	for _, stale := range []string{"p256", "P-256", "ed25519.pem",
+		"ed25519-key", "one per curve", "two key", "the keys"} {
+		if strings.Contains(help, stale) {
+			t.Errorf("the help still says %q", stale)
 		}
 	}
 }

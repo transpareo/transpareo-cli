@@ -190,7 +190,7 @@ transpareo setup codex
 
 ### transpareo signer keygen
 
-Write the P-256 and Ed25519 keys and print their public halves.
+Write the P-384 key and print its public half.
 
 ```sh
 transpareo signer keygen [--dir <path>] [--force]
@@ -200,15 +200,15 @@ transpareo signer keygen --dir /etc/transpareo/signer --json
 
 | Option | What it does |
 |---|---|
-| `--dir` \<value\> | directory for the key files (default: signer under the config dir) |
-| `--force` | replace existing key files |
+| `--dir` \<value\> | directory for the key file (default: signer under the config dir) |
+| `--force` | replace an existing key file |
 
 ### transpareo signer serve
 
 Serve the signing endpoint.
 
 ```sh
-transpareo signer serve --platform-key <pem | url> [--listen <addr>] [--dir <path>] [--p256-key <pem>] [--ed25519-key <pem>]
+transpareo signer serve --platform-key <pem | url> [--listen <addr>] [--dir <path> | --key <pem>]
 transpareo signer serve --platform-key platform.pem
 transpareo signer serve --dir /etc/transpareo/signer --platform-key https://acme.example.com/.well-known/transpareo-signing-key.pem --listen :8443 --tls-cert cert.pem --tls-key key.pem
 ```
@@ -216,11 +216,10 @@ transpareo signer serve --dir /etc/transpareo/signer --platform-key https://acme
 | Option | What it does |
 |---|---|
 | `--allow-unsigned` | accept requests without the platform signature (development only) |
-| `--dir` \<value\> | directory of the key files [TRANSPAREO_SIGNER_DIR] (default: signer under the config dir) |
-| `--ed25519-key` \<value\> | Ed25519 private key PEM (default: ed25519.pem under the signer dir) |
+| `--dir` \<value\> | directory of the key file [TRANSPAREO_SIGNER_DIR] (default: signer under the config dir) |
 | `--host` \<value\> | host name of the registered endpoint URL, when the proxy rewrites the Host header [TRANSPAREO_SIGNER_HOST] |
+| `--key` \<value\> | P-384 private key PEM (default: p384.pem under --dir) |
 | `--listen` \<value\> | address to listen on [TRANSPAREO_SIGNER_LISTEN] |
-| `--p256-key` \<value\> | P-256 private key PEM (default: p256.pem under the signer dir) |
 | `--path` \<value\> | the one route served |
 | `--platform-key` \<value\> | the platform's request-signing public key: a PEM file or a URL [TRANSPAREO_PLATFORM_KEY] |
 | `--tls-cert` \<value\> | TLS certificate PEM |

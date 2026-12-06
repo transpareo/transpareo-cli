@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,17 +19,35 @@ import (
 	"github.com/transpareo/transpareo-cli/pkg/transpareo/signer"
 )
 
-// The key file keygen writes and serve reads.
+// The key file keygen writes and serve reads by default.
 const signerKeyFile = "p384.pem"
+
+// The key files of an earlier signer, which a key directory may
+// still hold, and the options that named them. serve keeps the
+// options registered and hidden to refuse them with the steps to
+// the new key, where an unknown option would print the usage only.
+var (
+	earlierKeyFiles = []string{"p256.pem", "ed25519.pem"}
+	earlierKeyFlags = []string{"p256-key", "ed25519-key"}
+)
+
+// newKeySteps is what replaces the keys of an earlier signer.
+const newKeySteps = "run `transpareo signer keygen` and paste the public " +
+	"key it prints into the field \"P-384 public key (PEM)\" on the " +
+	"signing keys page of the application manager"
 
 func (a *App) signerCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "signer",
-		Short: "Run the signing endpoint of a workspace that holds its own keys",
-		Long: `A workspace that brings its own keys signs its passports itself:
+		Short: "Run the signing endpoint of a workspace that holds its own key",
+		Long: `A workspace that brings its own key signs its passports itself:
 the platform sends what is to be signed to an HTTPS endpoint the
 workspace runs and reads the signatures back. These commands make
-the keys and run that endpoint. The keys never leave the machine.`,
+the key and run that endpoint.
+
+The workspace holds one P-384 key. It signs every passport and
+every other document the workspace signs, and it never leaves the
+machine.`,
 		Example: "  transpareo signer keygen\n" +
 			"  transpareo signer serve --platform-key platform.pem",
 	}
@@ -47,11 +66,12 @@ func (a *App) signerKeygenCommand() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "keygen [--dir <path>] [--force]",
-		Short: "Write the P-256 and Ed25519 keys and print their public halves",
-		Long: `Writes p256.pem and ed25519.pem, readable by their owner only, and
-prints the two public keys as PEM. Paste those into the BYOK form
-of the application manager, one per curve. An existing key file is
-kept unless --force is given.`,
+		Short: "Write the P-384 key and print its public half",
+		Long: `Writes p384.pem, readable by its owner only, and prints the public
+key as PEM. Paste it into the field "P-384 public key (PEM)" on the
+signing keys page of the application manager. The key signs every
+passport and every other document the workspace signs. An existing
+key file is kept unless --force is given.`,
 		Example: "  transpareo signer keygen\n" +
 			"  transpareo signer keygen --dir /etc/transpareo/signer --json",
 		Args: cobra.NoArgs,
@@ -63,8 +83,8 @@ kept unless --force is given.`,
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "",
-		"directory for the key files (default: signer under the config dir)")
-	cmd.Flags().BoolVar(&force, "force", false, "replace existing key files")
+		"directory for the key file (default: signer under the config dir)")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an existing key file")
 	return cmd
 }
 
@@ -96,7 +116,9 @@ func (a *App) signerKeygen(dir string, force bool) error {
 		})
 	}
 	_, err = fmt.Fprintf(a.Stdout, "Key written to %s.\n\n"+
-		"P-384 public key:\n%s", path, public)
+		"Paste the public key into the field \"P-384 public key (PEM)\" "+
+		"on the\nsigning keys page of the application manager:\n\n%s",
+		path, public)
 	return err
 }
 
@@ -104,12 +126,12 @@ func (a *App) signerServeCommand() *cobra.Command {
 	var opts serveOptions
 	cmd := &cobra.Command{
 		Use: "serve --platform-key <pem | url> [--listen <addr>] " +
-			"[--dir <path>] [--p256-key <pem>] [--ed25519-key <pem>]",
+			"[--dir <path> | --key <pem>]",
 		Short: "Serve the signing endpoint",
 		Long: `Serves the route the platform calls at publish time. Every request
-is checked against the platform's request-signing key before a key
-of the workspace is touched: the signature over the request, the
-timestamp within five minutes, the nonce never seen before.
+is checked against the platform's request-signing key before the
+key of the workspace is touched: the signature over the request,
+the timestamp within five minutes, the nonce never seen before.
 
 --platform-key is the Ed25519 public key of the host that signs for
 the workspace, as a PEM file or a URL fetched at start; on a URL a
@@ -119,11 +141,12 @@ Without --tls-cert and --tls-key the endpoint speaks plain HTTP
 for a reverse proxy that terminates TLS. The platform needs an
 https URL that resolves to a public address either way.
 
---dir is the directory keygen wrote the two key files to;
---p256-key and --ed25519-key name them one by one instead.
+The endpoint signs with one P-384 key. --dir is the directory
+keygen wrote p384.pem to. --key names the key file itself, under
+any name, and wins over --dir.
 
-A setting not named on the command line is read from the
-environment: TRANSPAREO_PLATFORM_KEY, TRANSPAREO_SIGNER_HOST,
+Four settings are read from the environment when the command line
+leaves them out: TRANSPAREO_PLATFORM_KEY, TRANSPAREO_SIGNER_HOST,
 TRANSPAREO_SIGNER_LISTEN and TRANSPAREO_SIGNER_DIR. That is how
 the systemd unit of the packages and the container image are
 configured.
@@ -142,17 +165,25 @@ endpoint a real workspace registered.`,
 			"--listen :8443 --tls-cert cert.pem --tls-key key.pem",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, name := range earlierKeyFlags {
+				if cmd.Flags().Changed(name) {
+					return output.Exit(output.ExitUsage, errEarlierKeyFlags)
+				}
+			}
 			a.serveEnvironment(cmd.Flags(), &opts)
 			return a.signerServe(cmd.Context(), opts)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&opts.dir, "dir", "", "directory of the key files "+
+	f.StringVar(&opts.dir, "dir", "", "directory of the key file "+
 		"[TRANSPAREO_SIGNER_DIR] (default: signer under the config dir)")
-	f.StringVar(&opts.p256Key, "p256-key", "",
-		"P-256 private key PEM (default: p256.pem under the signer dir)")
-	f.StringVar(&opts.ed25519Key, "ed25519-key", "",
-		"Ed25519 private key PEM (default: ed25519.pem under the signer dir)")
+	f.StringVar(&opts.key, "key", "",
+		"P-384 private key PEM (default: "+signerKeyFile+" under --dir)")
+	for _, name := range earlierKeyFlags {
+		f.String(name, "", "")
+		// The flag was registered on the line above.
+		_ = f.MarkHidden(name)
+	}
 	f.StringVar(&opts.platformKey, "platform-key", "", "the platform's "+
 		"request-signing public key: a PEM file or a URL "+
 		"[TRANSPAREO_PLATFORM_KEY]")
@@ -190,12 +221,18 @@ func (a *App) serveEnvironment(flags *pflag.FlagSet, opts *serveOptions) {
 }
 
 type serveOptions struct {
-	dir                              string
-	p256Key, ed25519Key, platformKey string
-	host, listen, path               string
-	tlsCert, tlsKey                  string
-	allowUnsigned                    bool
+	dir, key, platformKey string
+	host, listen, path    string
+	tlsCert, tlsKey       string
+	allowUnsigned         bool
 }
+
+// errEarlierKeyFlags answers a run that names a key file the way
+// an earlier signer took it.
+var errEarlierKeyFlags = errors.New("--p256-key and --ed25519-key name key " +
+	"files this signer cannot sign with: it holds one P-384 key; remove " +
+	"both options, " + newKeySteps + "; --key names the new key file, " +
+	"--dir its directory")
 
 // handlerTimeout bounds one request, inside the platform's
 // fifteen-second budget for the whole call.
@@ -206,12 +243,6 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 	if dir == "" {
 		dir = a.signerDir()
 	}
-	if opts.p256Key != "" || opts.ed25519Key != "" {
-		return output.Exit(output.ExitUsage, errors.New("--p256-key and "+
-			"--ed25519-key name keys the signer no longer takes; it reads "+
-			signerKeyFile+" under --dir, which `transpareo signer keygen` "+
-			"writes"))
-	}
 	if (opts.tlsCert == "") != (opts.tlsKey == "") {
 		return output.Exit(output.ExitUsage,
 			errors.New("--tls-cert and --tls-key go together"))
@@ -220,7 +251,7 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 		return output.Exit(output.ExitUsage, errors.New("--platform-key is "+
 			"required; --allow-unsigned serves a development platform without it"))
 	}
-	workspace, err := loadSigner(filepath.Join(dir, signerKeyFile))
+	workspace, err := loadSigner(dir, opts.key)
 	if err != nil {
 		return output.Exit(output.ExitAPI, err)
 	}
@@ -269,16 +300,42 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 	}
 }
 
-// loadSigner reads the workspace key at path; a missing file
-// says which and how to make it.
-func loadSigner(path string) (*signer.Signer, error) {
+// loadSigner reads the workspace key: the file named, or the
+// one keygen writes under dir. A missing file says which and how
+// to make it.
+func loadSigner(dir, named string) (*signer.Signer, error) {
+	path := named
+	if path == "" {
+		path = filepath.Join(dir, signerKeyFile)
+	}
 	key, err := signer.Load(path)
+	if errors.Is(err, os.ErrNotExist) && named == "" {
+		return nil, missingKey(err, dir)
+	}
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w; run `transpareo signer keygen` first or "+
-			"name its directory with --dir", err)
+		return nil, fmt.Errorf("%w; run `transpareo signer keygen` first", err)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return signer.New(key)
+}
+
+// missingKey explains a key directory without the key file. One
+// that holds the key files of an earlier signer gets the steps
+// to the new key, after the names of the files found.
+func missingKey(err error, dir string) error {
+	var found []string
+	for _, name := range earlierKeyFiles {
+		if _, statErr := os.Stat(filepath.Join(dir, name)); statErr == nil {
+			found = append(found, name)
+		}
+	}
+	if len(found) == 0 {
+		return fmt.Errorf("%w; run `transpareo signer keygen` first, or name "+
+			"the key file with --key or its directory with --dir", err)
+	}
+	return fmt.Errorf("%w; the directory holds %s of an earlier signer, "+
+		"which this one cannot sign with: %s, then start the endpoint again",
+		err, strings.Join(found, " and "), newKeySteps)
 }
