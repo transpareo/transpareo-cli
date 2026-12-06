@@ -1,0 +1,55 @@
+{
+  "notice": "TEST ONLY. The private key in this file was generated for these vectors and signs nothing else. Regenerate with bin/regen_signer_vectors.",
+  "curve": "P-384",
+  "p384_private_pem": "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBtiy3UA+zM5WdAVoQZ\nsRrUCNqrc3+qTejwgBwAdgfQIc4Dz/eDW/IOxH3ZPykNMfihZANiAASiMjhn6g1P\nXRXtDK2zaZOp18RHULMS93knJc5gLF6fBPHQbbnD1lab1KvXilcOTSBHvl2ymBQq\n3wOEi1FSWOKjCwm/XnFQ/mr7h218hgeo/kdM9hrqAYtMNIZvpt1yLXw=\n-----END PRIVATE KEY-----\n",
+  "p384_public_pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEojI4Z+oNT10V7Qyts2mTqdfER1CzEvd5\nJyXOYCxenwTx0G25w9ZWm9Sr14pXDk0gR75dspgUKt8DhItRUljiowsJv15xUP5q\n+4dtfIYHqP5HTPYa6gGLTDSGb6bdci18\n-----END PUBLIC KEY-----\n",
+  "public_key_multibase": "z82LkrUDAbFbaVixeq7gXosoUBVbsp7thfnfuSvFNseMKYcgdeMtPBQ4D2bCScdhCGMxmuq",
+  "documents": {
+    "request": "{\"requested_at\":\"2026-12-05T09:00:00Z\",\"snapshots\":[{\"kind\":\"test\",\"body\":\"{\\\"transpareoSigningTest\\\":true}\",\"proofs\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"ecdsa-jcs-2019\",\"created\":\"2026-12-05T09:00:00Z\",\"verificationMethod\":\"did:web:workspace.example#key-1\",\"proofPurpose\":\"assertionMethod\"}]},{\"kind\":\"library\",\"body\":\"{\\\"@context\\\":\\\"https://transpareo.com/vocab/component-library/v1\\\",\\\"id\\\":\\\"urn:transpareo:signer-vectors#entry\\\",\\\"name\\\":\\\"Signer vector\\\"}\",\"proofs\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"ecdsa-jcs-2019\",\"created\":\"2026-12-05T09:00:00Z\",\"verificationMethod\":\"did:web:workspace.example#key-1\",\"proofPurpose\":\"assertionMethod\",\"@context\":\"https://transpareo.com/vocab/component-library/v1\"}]}]}",
+    "response": "{\"signatures\":[{\"kind\":\"test\",\"proofValues\":[\"zTrE4TV6yPFPoDaUg5A6XgPUYij5F51uBWCjCQoQk12ThZfmyitTwzGBbgGkRJi5od8C2jSWmiCLvjAtAd8f4aZFEhCPuscgWmFcgdnNhoWx6oDVHFtMXA6xz1zjC66ES9WK\"]},{\"kind\":\"library\",\"proofValues\":[\"zki6Yvg9rNZCRLwVzz2dGcYYJYJDbV3Z2mgM71hJ6c8hG3bvZ2UMsJ3JZKMa2R1qudSsz3K32mRdpBbpDBKCFemWHCk694W9mLXpeACo5hbsm99WgPtN6E3Sq32ifRhqWcG7\"]}]}",
+    "snapshots": [
+      {
+        "kind": "test",
+        "body": "{\"transpareoSigningTest\":true}",
+        "proofs": [
+          {
+            "cryptosuite": "ecdsa-jcs-2019",
+            "canonical_config": "{\"created\":\"2026-12-05T09:00:00Z\",\"cryptosuite\":\"ecdsa-jcs-2019\",\"proofPurpose\":\"assertionMethod\",\"type\":\"DataIntegrityProof\",\"verificationMethod\":\"did:web:workspace.example#key-1\"}",
+            "hash_data": "oUCxe52GlIM/F8xZSPhou8PcC3+HSxMXf9VeCF/gU6hSdcZE70/+m3I3BGn1xJTgNbH9F5TB/ue1yPlzpzvv8VA4FpiERuA3aWNdncc7wAVSvJeCpUWY9i24Gw5ST/3C",
+            "proof_value": "zTrE4TV6yPFPoDaUg5A6XgPUYij5F51uBWCjCQoQk12ThZfmyitTwzGBbgGkRJi5od8C2jSWmiCLvjAtAd8f4aZFEhCPuscgWmFcgdnNhoWx6oDVHFtMXA6xz1zjC66ES9WK"
+          }
+        ]
+      },
+      {
+        "kind": "library",
+        "body": "{\"@context\":\"https://transpareo.com/vocab/component-library/v1\",\"id\":\"urn:transpareo:signer-vectors#entry\",\"name\":\"Signer vector\"}",
+        "proofs": [
+          {
+            "cryptosuite": "ecdsa-jcs-2019",
+            "canonical_config": "{\"@context\":\"https://transpareo.com/vocab/component-library/v1\",\"created\":\"2026-12-05T09:00:00Z\",\"cryptosuite\":\"ecdsa-jcs-2019\",\"proofPurpose\":\"assertionMethod\",\"type\":\"DataIntegrityProof\",\"verificationMethod\":\"did:web:workspace.example#key-1\"}",
+            "hash_data": "jVjEwbykq+KqBcaaqjvDJA+I3Ute8yymNsQkI2GoRw9PpKrNLYEYgodRvPIhZSQmUJonB0P9rUcO93vyQGlKJTgKPsRSOU/mI6+6+prQuBdlf4SS+yBpzZXcZCPDZ/2/",
+            "proof_value": "zki6Yvg9rNZCRLwVzz2dGcYYJYJDbV3Z2mgM71hJ6c8hG3bvZ2UMsJ3JZKMa2R1qudSsz3K32mRdpBbpDBKCFemWHCk694W9mLXpeACo5hbsm99WgPtN6E3Sq32ifRhqWcG7"
+          }
+        ]
+      }
+    ]
+  },
+  "base_proof": {
+    "cryptosuite": "ecdsa-sd-2023",
+    "request": "{\"requested_at\":\"2026-12-05T09:00:00Z\",\"cryptosuite\":\"ecdsa-sd-2023\",\"base_proof\":{\"proof_hash\":\"34iPZ3MeZgGrd7iFuEwQh5W0KLRIYpVgRnAj4zr9TOzTG90omaaecJdCXince9jW\",\"mandatory_hash\":\"oKsNioqw3mfyPGdS9znmmGzFOzVAqsdHWI52hICIiM2WseB20GrOffWh1E/oalzz\",\"non_mandatory\":[\"\\u003curn:transpareo:signer-vectors\\u003e \\u003chttps://transpareo.com/vocab/transpareo/v1#origin\\u003e \\\"Bern\\\" .\\n\",\"\\u003curn:transpareo:signer-vectors\\u003e \\u003chttps://transpareo.com/vocab/transpareo/v1#supplier\\u003e \\\"Hans Tester GmbH\\\" .\\n\"]}}",
+    "response": "{\"base_proof\":{\"public_key\":\"gSQDTZdU7aPlzjAzqxtM81VrucVPi41olHX2RzO6ZXA9MVEshlYw/sNL0J7URbHEU6Qe\",\"base_signature\":\"3gXwk507yaT6h2QkyXqFNibasEdqYaUi9zaXp4N2oT0rMntmwel7adPhMrczKtGKLq2kyvgcmAiv5yzi/zRbgpo/jBjCl6PNuO/mGAO6loc8kJz8Z8AgfIHhehYhCcBA\",\"signatures\":[\"3bzdtv2RD8VC3MdlZqcMYmyW0QHD77reEeidukppLJagAbnFiCT0Nf/vKARyMglG/SawQ8H+Ey8s1wOWbmn6rFgaR0Sy1/WQpg3TBG5WZJDrXbO3HanUX4Xs/n2kKV0C\",\"6Vve1mhKJ9SnjCpU1sLqL2bDrei1C/TtvUD5B8ILqKupc6lTy2l5djj5tQTLd8oypKzzImTT05uW9Tz49HatujbwKTCSFrQFMEAmqhbuHWiUrHXGmVT8TtGWq3GHmTfq\"]}}",
+    "proof_hash": "34iPZ3MeZgGrd7iFuEwQh5W0KLRIYpVgRnAj4zr9TOzTG90omaaecJdCXince9jW",
+    "mandatory_hash": "oKsNioqw3mfyPGdS9znmmGzFOzVAqsdHWI52hICIiM2WseB20GrOffWh1E/oalzz",
+    "non_mandatory": [
+      "<urn:transpareo:signer-vectors> <https://transpareo.com/vocab/transpareo/v1#origin> \"Bern\" .\n",
+      "<urn:transpareo:signer-vectors> <https://transpareo.com/vocab/transpareo/v1#supplier> \"Hans Tester GmbH\" .\n"
+    ],
+    "scoped_multikey": "gSQDTZdU7aPlzjAzqxtM81VrucVPi41olHX2RzO6ZXA9MVEshlYw/sNL0J7URbHEU6Qe",
+    "base_tuple": "34iPZ3MeZgGrd7iFuEwQh5W0KLRIYpVgRnAj4zr9TOzTG90omaaecJdCXince9jWgSQDTZdU7aPlzjAzqxtM81VrucVPi41olHX2RzO6ZXA9MVEshlYw/sNL0J7URbHEU6QeoKsNioqw3mfyPGdS9znmmGzFOzVAqsdHWI52hICIiM2WseB20GrOffWh1E/oalzz",
+    "base_signature": "3gXwk507yaT6h2QkyXqFNibasEdqYaUi9zaXp4N2oT0rMntmwel7adPhMrczKtGKLq2kyvgcmAiv5yzi/zRbgpo/jBjCl6PNuO/mGAO6loc8kJz8Z8AgfIHhehYhCcBA",
+    "signatures": [
+      "3bzdtv2RD8VC3MdlZqcMYmyW0QHD77reEeidukppLJagAbnFiCT0Nf/vKARyMglG/SawQ8H+Ey8s1wOWbmn6rFgaR0Sy1/WQpg3TBG5WZJDrXbO3HanUX4Xs/n2kKV0C",
+      "6Vve1mhKJ9SnjCpU1sLqL2bDrei1C/TtvUD5B8ILqKupc6lTy2l5djj5tQTLd8oypKzzImTT05uW9Tz49HatujbwKTCSFrQFMEAmqhbuHWiUrHXGmVT8TtGWq3GHmTfq"
+    ]
+  }
+}
