@@ -2,10 +2,9 @@ package signer
 
 import (
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,12 +18,20 @@ import (
 // selective-disclosure base proof.
 const CryptosuiteBaseProof = "ecdsa-sd-2023"
 
-// p256MultikeyPrefix opens the multikey form of a P-256 public
-// key: the varint of 0x1200, followed by the compressed point.
-var p256MultikeyPrefix = []byte{0x80, 0x24}
+// CryptosuiteDocuments is the suite every proof configuration of
+// a documents request names.
+const CryptosuiteDocuments = "ecdsa-jcs-2019"
 
-// DocumentsRequest asks for whole-document signatures: one
-// Ed25519 proof value per proof configuration of each snapshot.
+// fieldBytes is the width of a P-384 coordinate, and so of r and
+// of s in a raw signature; a SHA-384 digest is as wide.
+const fieldBytes = 48
+
+// p384MultikeyPrefix opens the multikey form of a P-384 public
+// key: the varint of 0x1201, followed by the compressed point.
+var p384MultikeyPrefix = []byte{0x81, 0x24}
+
+// DocumentsRequest asks for whole-document signatures: one proof
+// value per proof configuration of each snapshot.
 type DocumentsRequest struct {
 	RequestedAt string     `json:"requested_at"`
 	Snapshots   []Snapshot `json:"snapshots"`
@@ -60,8 +67,8 @@ type BaseProofRequest struct {
 }
 
 // BaseProof is what the platform hashed and canonicalised: the
-// two 32-byte digests base64, and the non-mandatory N-Quad
-// statements as sent.
+// two 48-byte SHA-384 digests base64, and the non-mandatory
+// N-Quad statements as sent.
 type BaseProof struct {
 	ProofHash     string   `json:"proof_hash"`
 	MandatoryHash string   `json:"mandatory_hash"`
@@ -82,27 +89,27 @@ type BaseProofComponents struct {
 	Signatures    []string `json:"signatures"`
 }
 
-// Signer holds the workspace's keys and answers both request
+// Signer holds the workspace's key and answers both request
 // shapes.
 type Signer struct {
-	keys *Keys
+	key *ecdsa.PrivateKey
 }
 
-// New returns a Signer over the keys. Either key may be nil
-// when a workspace registered only one curve; a request for the
-// missing one is refused.
-func New(keys *Keys) *Signer {
-	return &Signer{keys: keys}
+// New returns a Signer over the workspace key, which must be on
+// P-384.
+func New(key *ecdsa.PrivateKey) (*Signer, error) {
+	if _, err := P384Key(key); err != nil {
+		return nil, err
+	}
+	return &Signer{key: key}, nil
 }
 
-// SignDocuments signs SHA-256(JCS(proofConfig)) followed by
-// SHA-256(body) with the Ed25519 key, for every proof
-// configuration of every snapshot.
+// SignDocuments signs SHA-384(JCS(proofConfig)) followed by
+// SHA-384(body) for every proof configuration of every snapshot.
+// A configuration naming another suite than ecdsa-jcs-2019 is
+// refused.
 func (s *Signer) SignDocuments(req *DocumentsRequest) (*DocumentsResponse,
 	error) {
-	if s.keys.Ed25519 == nil {
-		return nil, errors.New("no Ed25519 key is loaded")
-	}
 	if len(req.Snapshots) == 0 {
 		return nil, errors.New("the request carries no snapshots")
 	}
@@ -112,15 +119,14 @@ func (s *Signer) SignDocuments(req *DocumentsRequest) (*DocumentsResponse,
 			return nil, fmt.Errorf("snapshot %d carries no proof "+
 				"configurations", i)
 		}
-		bodyDigest := sha256.Sum256([]byte(snap.Body))
+		bodyDigest := sha512.Sum384([]byte(snap.Body))
 		values := make([]string, 0, len(snap.Proofs))
 		for j, config := range snap.Proofs {
-			canonical, err := jcs.Canonical(config)
+			value, err := s.proofValue(config, bodyDigest[:])
 			if err != nil {
 				return nil, fmt.Errorf("snapshot %d, proof %d: %w", i, j, err)
 			}
-			values = append(values, ProofValue(s.keys.Ed25519,
-				HashData(canonical, bodyDigest[:])))
+			values = append(values, value)
 		}
 		resp.Signatures = append(resp.Signatures,
 			Signature{Kind: snap.Kind, ProofValues: values})
@@ -128,29 +134,51 @@ func (s *Signer) SignDocuments(req *DocumentsRequest) (*DocumentsResponse,
 	return resp, nil
 }
 
-// HashData is the eddsa-jcs-2022 message: the digest of the
-// canonical proof configuration followed by the digest of the
-// document.
+// proofValue signs one proof configuration over a document
+// digest.
+func (s *Signer) proofValue(config json.RawMessage, documentDigest []byte) (
+	string, error) {
+	canonical, err := jcs.Canonical(config)
+	if err != nil {
+		return "", err
+	}
+	var named struct {
+		Cryptosuite string `json:"cryptosuite"`
+	}
+	if err := json.Unmarshal(config, &named); err != nil {
+		return "", err
+	}
+	if named.Cryptosuite != CryptosuiteDocuments {
+		return "", fmt.Errorf("the configuration names cryptosuite %q; the "+
+			"key signs under %s", named.Cryptosuite, CryptosuiteDocuments)
+	}
+	return ProofValue(s.key, HashData(canonical, documentDigest))
+}
+
+// HashData is the ecdsa-jcs-2019 message of a P-384 key: the
+// SHA-384 digest of the canonical proof configuration followed
+// by the SHA-384 digest of the document, 96 bytes.
 func HashData(canonicalConfig, documentDigest []byte) []byte {
-	configDigest := sha256.Sum256(canonicalConfig)
+	configDigest := sha512.Sum384(canonicalConfig)
 	return append(configDigest[:], documentDigest...)
 }
 
-// ProofValue signs hashData with the Ed25519 key and encodes
-// the signature as the cryptosuite asks: base58btc behind "z".
-func ProofValue(key ed25519.PrivateKey, hashData []byte) string {
-	return "z" + base58.Encode(ed25519.Sign(key, hashData))
+// ProofValue signs hashData with the P-384 key and encodes the
+// signature as the cryptosuite asks: base58btc behind "z".
+func ProofValue(key *ecdsa.PrivateKey, hashData []byte) (string, error) {
+	sig, err := SignES384(key, hashData)
+	if err != nil {
+		return "", err
+	}
+	return "z" + base58.Encode(sig), nil
 }
 
-// SignBaseProof generates a P-256 key for this one proof, signs
+// SignBaseProof generates a P-384 key for this one proof, signs
 // every non-mandatory statement with it, and signs the tuple of
 // proof hash, proof-scoped public key and mandatory hash with
-// the workspace's P-256 key.
+// the workspace key.
 func (s *Signer) SignBaseProof(req *BaseProofRequest) (*BaseProofResponse,
 	error) {
-	if s.keys.P256 == nil {
-		return nil, errors.New("no P-256 key is loaded")
-	}
 	if req.Cryptosuite != CryptosuiteBaseProof {
 		return nil, fmt.Errorf("unsupported cryptosuite %q", req.Cryptosuite)
 	}
@@ -162,19 +190,19 @@ func (s *Signer) SignBaseProof(req *BaseProofRequest) (*BaseProofResponse,
 	if err != nil {
 		return nil, err
 	}
-	scoped, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	scoped, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 	publicKey := Multikey(&scoped.PublicKey)
-	baseSignature, err := SignES256(s.keys.P256, BaseTuple(proofHash,
-		publicKey, mandatoryHash))
+	baseSignature, err := SignES384(s.key, BaseTuple(proofHash, publicKey,
+		mandatoryHash))
 	if err != nil {
 		return nil, err
 	}
 	signatures := make([]string, 0, len(req.BaseProof.NonMandatory))
 	for _, statement := range req.BaseProof.NonMandatory {
-		sig, err := SignES256(scoped, []byte(statement))
+		sig, err := SignES384(scoped, []byte(statement))
 		if err != nil {
 			return nil, err
 		}
@@ -189,7 +217,7 @@ func (s *Signer) SignBaseProof(req *BaseProofRequest) (*BaseProofResponse,
 
 // BaseTuple is the message the workspace key signs: the proof
 // hash, the multikey of the proof-scoped public key and the
-// mandatory hash, concatenated.
+// mandatory hash, concatenated, 147 bytes.
 func BaseTuple(proofHash, publicKey, mandatoryHash []byte) []byte {
 	tuple := make([]byte, 0, len(proofHash)+len(publicKey)+len(mandatoryHash))
 	tuple = append(tuple, proofHash...)
@@ -197,34 +225,37 @@ func BaseTuple(proofHash, publicKey, mandatoryHash []byte) []byte {
 	return append(tuple, mandatoryHash...)
 }
 
-// Multikey renders a P-256 public key as the multicodec prefix
-// followed by the compressed point, 35 bytes: 0x02 or 0x03 for
+// Multikey renders a P-384 public key as the multicodec prefix
+// followed by the compressed point, 51 bytes: 0x02 or 0x03 for
 // the parity of y, then x.
 func Multikey(pub *ecdsa.PublicKey) []byte {
 	uncompressed, err := pub.Bytes()
-	if err != nil || len(uncompressed) != 65 {
-		// A key made by this package or parsed from a valid PEM
-		// always renders; anything else is not a P-256 key.
-		panic("signer: not a P-256 public key")
+	if err != nil || len(uncompressed) != 1+2*fieldBytes {
+		// A key made by this package or accepted by P384Key always
+		// renders; anything else is on another curve.
+		panic("signer: the public key is on another curve than P-384")
 	}
-	x, y := uncompressed[1:33], uncompressed[33:]
-	out := make([]byte, 0, 35)
-	out = append(out, p256MultikeyPrefix...)
+	x, y := uncompressed[1:1+fieldBytes], uncompressed[1+fieldBytes:]
+	out := make([]byte, 0, len(p384MultikeyPrefix)+1+fieldBytes)
+	out = append(out, p384MultikeyPrefix...)
 	out = append(out, 0x02+y[len(y)-1]&1)
 	return append(out, x...)
 }
 
-// SignES256 signs data with SHA-256 and a P-256 key and answers
-// the raw 64-byte r||s signature the cryptosuite uses.
-func SignES256(key *ecdsa.PrivateKey, data []byte) ([]byte, error) {
-	sum := sha256.Sum256(data)
+// SignES384 signs data with SHA-384 and a P-384 key and answers
+// the raw signature the cryptosuites use: r then s, 96 bytes.
+func SignES384(key *ecdsa.PrivateKey, data []byte) ([]byte, error) {
+	if _, err := P384Key(key); err != nil {
+		return nil, err
+	}
+	sum := sha512.Sum384(data)
 	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
 	if err != nil {
 		return nil, err
 	}
-	sig := make([]byte, 64)
-	r.FillBytes(sig[:32])
-	s.FillBytes(sig[32:])
+	sig := make([]byte, 2*fieldBytes)
+	r.FillBytes(sig[:fieldBytes])
+	s.FillBytes(sig[fieldBytes:])
 	return sig, nil
 }
 
@@ -233,9 +264,9 @@ func digest(encoded, name string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s is not base64: %w", name, err)
 	}
-	if len(raw) != sha256.Size {
-		return nil, fmt.Errorf("%s is %d bytes, not %d", name, len(raw),
-			sha256.Size)
+	if len(raw) != sha512.Size384 {
+		return nil, fmt.Errorf("%s is %d bytes; a P-384 key signs a SHA-384 "+
+			"hash of %d", name, len(raw), sha512.Size384)
 	}
 	return raw, nil
 }

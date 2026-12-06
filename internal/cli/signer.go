@@ -18,11 +18,8 @@ import (
 	"github.com/transpareo/transpareo-cli/pkg/transpareo/signer"
 )
 
-// The two key files keygen writes and serve reads by default.
-const (
-	signerP256File    = "p256.pem"
-	signerEd25519File = "ed25519.pem"
-)
+// The key file keygen writes and serve reads.
+const signerKeyFile = "p384.pem"
 
 func (a *App) signerCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -75,45 +72,31 @@ func (a *App) signerKeygen(dir string, force bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	keys, err := signer.Generate()
+	key, err := signer.Generate()
 	if err != nil {
 		return err
 	}
-	p256Path := filepath.Join(dir, signerP256File)
-	edPath := filepath.Join(dir, signerEd25519File)
-	for _, k := range []struct {
-		path string
-		key  any
-	}{{p256Path, keys.P256}, {edPath, keys.Ed25519}} {
-		if err := signer.WritePrivateKey(k.path, k.key, force); err != nil {
-			if errors.Is(err, os.ErrExist) {
-				return output.Exit(output.ExitUsage, fmt.Errorf("%s exists; "+
-					"repeat with --force to replace it", k.path))
-			}
-			return err
+	path := filepath.Join(dir, signerKeyFile)
+	if err := signer.WritePrivateKey(path, key, force); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return output.Exit(output.ExitUsage, fmt.Errorf("%s exists; "+
+				"repeat with --force to replace it", path))
 		}
-	}
-	p256Public, err := signer.PublicPEM(keys.P256)
-	if err != nil {
 		return err
 	}
-	edPublic, err := signer.PublicPEM(keys.Ed25519)
+	public, err := signer.PublicPEM(key)
 	if err != nil {
 		return err
 	}
 	printer := a.Printer()
 	if printer.JSONMode() {
 		return printer.Print(map[string]any{
-			"p256": map[string]string{"path": p256Path,
-				"publicKey": string(p256Public)},
-			"ed25519": map[string]string{"path": edPath,
-				"publicKey": string(edPublic)},
+			"p384": map[string]string{"path": path,
+				"publicKey": string(public)},
 		})
 	}
-	_, err = fmt.Fprintf(a.Stdout, "Keys written to %s and %s.\n\n"+
-		"P-256 public key, for the passport proof:\n%s\n"+
-		"Ed25519 public key, for whole-document proofs:\n%s",
-		p256Path, edPath, p256Public, edPublic)
+	_, err = fmt.Fprintf(a.Stdout, "Key written to %s.\n\n"+
+		"P-384 public key:\n%s", path, public)
 	return err
 }
 
@@ -223,11 +206,11 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 	if dir == "" {
 		dir = a.signerDir()
 	}
-	if opts.p256Key == "" {
-		opts.p256Key = filepath.Join(dir, signerP256File)
-	}
-	if opts.ed25519Key == "" {
-		opts.ed25519Key = filepath.Join(dir, signerEd25519File)
+	if opts.p256Key != "" || opts.ed25519Key != "" {
+		return output.Exit(output.ExitUsage, errors.New("--p256-key and "+
+			"--ed25519-key name keys the signer no longer takes; it reads "+
+			signerKeyFile+" under --dir, which `transpareo signer keygen` "+
+			"writes"))
 	}
 	if (opts.tlsCert == "") != (opts.tlsKey == "") {
 		return output.Exit(output.ExitUsage,
@@ -237,7 +220,7 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 		return output.Exit(output.ExitUsage, errors.New("--platform-key is "+
 			"required; --allow-unsigned serves a development platform without it"))
 	}
-	keys, err := loadSignerKeys(opts)
+	workspace, err := loadSigner(filepath.Join(dir, signerKeyFile))
 	if err != nil {
 		return output.Exit(output.ExitAPI, err)
 	}
@@ -246,7 +229,7 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 		return output.Exit(output.ExitAPI, err)
 	}
 	logger := slog.New(slog.NewTextHandler(a.Stderr, nil))
-	handler := signer.Handler(signer.New(keys), verifier,
+	handler := signer.Handler(workspace, verifier,
 		signer.HandlerOptions{Path: opts.path, Logger: logger})
 	server := &http.Server{
 		Addr:              opts.listen,
@@ -286,24 +269,16 @@ func (a *App) signerServe(ctx context.Context, opts serveOptions) error {
 	}
 }
 
-// loadSignerKeys reads the keys the flags name; a missing file
+// loadSigner reads the workspace key at path; a missing file
 // says which and how to make it.
-func loadSignerKeys(opts serveOptions) (*signer.Keys, error) {
-	p256, err := signer.LoadP256(opts.p256Key)
-	if err != nil {
-		return nil, keyLoadError(err)
-	}
-	ed, err := signer.LoadEd25519(opts.ed25519Key)
-	if err != nil {
-		return nil, keyLoadError(err)
-	}
-	return &signer.Keys{P256: p256, Ed25519: ed}, nil
-}
-
-func keyLoadError(err error) error {
+func loadSigner(path string) (*signer.Signer, error) {
+	key, err := signer.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w; run `transpareo signer keygen` first or name "+
-			"the file with --p256-key and --ed25519-key", err)
+		return nil, fmt.Errorf("%w; run `transpareo signer keygen` first or "+
+			"name its directory with --dir", err)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return signer.New(key)
 }

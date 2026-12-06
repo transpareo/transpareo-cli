@@ -11,19 +11,19 @@ import (
 	"testing"
 )
 
-func serve(t *testing.T, v *vectors) (*httptest.Server, *bytes.Buffer) {
+func serve(t *testing.T, v *p384Vectors) (*httptest.Server, *bytes.Buffer) {
 	t.Helper()
-	ver := NewVerifier(v.platformKey(t))
+	ver := NewVerifier(loadVectors(t).platformKey(t))
 	ver.AllowUnsigned = true
 	var log bytes.Buffer
-	h := Handler(New(v.keys(t)), ver, HandlerOptions{Path: "/sign",
+	h := Handler(v.signer(t), ver, HandlerOptions{Path: "/sign",
 		Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv, &log
 }
 
-func post(t *testing.T, url string, body string) (int, map[string]any) {
+func post(t *testing.T, url string, body string) (int, []byte) {
 	t.Helper()
 	resp, err := http.Post(url, "application/json", strings.NewReader(body))
 	if err != nil {
@@ -31,34 +31,48 @@ func post(t *testing.T, url string, body string) (int, map[string]any) {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
-	var out map[string]any
-	json.Unmarshal(data, &out)
 	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("content type = %q", ct)
 	}
-	return resp.StatusCode, out
+	return resp.StatusCode, data
 }
 
+// TestHandlerServesBothShapes posts the two bodies the platform
+// sends for a P-384 key and verifies the answers in the shape
+// the platform reads them.
 func TestHandlerServesBothShapes(t *testing.T) {
-	v := loadVectors(t)
+	v := loadP384Vectors(t)
 	srv, log := serve(t, v)
-	status, out := post(t, srv.URL+"/sign", v.Documents.Request)
-	if status != 200 {
-		t.Fatalf("documents: %d %v", status, out)
+	pub := &v.key(t).PublicKey
+
+	status, data := post(t, srv.URL+"/sign", v.Documents.Request)
+	var documents DocumentsResponse
+	if err := json.Unmarshal(data, &documents); err != nil || status != 200 ||
+		len(documents.Signatures) != len(v.Documents.Snapshots) {
+		t.Fatalf("documents: %d %s", status, data)
 	}
-	sigs, _ := out["signatures"].([]any)
-	first, _ := sigs[0].(map[string]any)
-	values, _ := first["proofValues"].([]any)
-	if len(values) != 2 || values[0] != v.Documents.ProofValues[0] {
-		t.Errorf("proof values = %v", values)
+	for i, want := range v.Documents.Snapshots {
+		got := documents.Signatures[i]
+		if got.Kind != want.Kind || len(got.ProofValues) != 1 ||
+			!verifyES384(pub, unbase64(t, want.Proofs[0].HashData),
+				proofValueBytes(t, got.ProofValues[0])) {
+			t.Errorf("snapshot %d: %+v", i, got)
+		}
 	}
-	base, _ := json.Marshal(map[string]any{"cryptosuite": CryptosuiteBaseProof,
-		"base_proof": v.BaseProof2()})
-	status, out = post(t, srv.URL+"/sign", string(base))
-	bp, _ := out["base_proof"].(map[string]any)
-	if status != 200 || bp["public_key"] == nil || bp["base_signature"] == nil {
-		t.Errorf("base proof: %d %v", status, out)
+
+	status, data = post(t, srv.URL+"/sign", v.BaseProof.Request)
+	var base BaseProofResponse
+	if err := json.Unmarshal(data, &base); err != nil || status != 200 {
+		t.Fatalf("base proof: %d %s", status, data)
 	}
+	publicKey := unbase64(t, base.BaseProof.PublicKey)
+	tuple := BaseTuple(unbase64(t, v.BaseProof.ProofHash), publicKey,
+		unbase64(t, v.BaseProof.MandatoryHash))
+	if !verifyES384(pub, tuple, unbase64(t, base.BaseProof.BaseSignature)) ||
+		len(base.BaseProof.Signatures) != len(v.BaseProof.NonMandatory) {
+		t.Errorf("base proof: %s", data)
+	}
+
 	if !strings.Contains(log.String(), "kind=documents") ||
 		!strings.Contains(log.String(), `kind="base proof"`) {
 		t.Errorf("log = %s", log.String())
@@ -66,8 +80,7 @@ func TestHandlerServesBothShapes(t *testing.T) {
 }
 
 func TestHandlerRefusals(t *testing.T) {
-	v := loadVectors(t)
-	srv, _ := serve(t, v)
+	srv, _ := serve(t, loadP384Vectors(t))
 	cases := []struct {
 		name, method, path, body string
 		status                   int
@@ -79,6 +92,8 @@ func TestHandlerRefusals(t *testing.T) {
 		{"unknown suite", "POST", "/sign", `{"cryptosuite":"x"}`, 422},
 		{"bad base proof", "POST", "/sign",
 			`{"cryptosuite":"ecdsa-sd-2023","base_proof":{}}`, 422},
+		{"documents of another suite", "POST", "/sign",
+			loadVectors(t).SignedRequest.Body, 422},
 		{"too large", "POST", "/sign",
 			`{"snapshots":[{"body":"` + strings.Repeat("x", MaxBodyBytes) +
 				`"}]}`, 413},
@@ -100,13 +115,13 @@ func TestHandlerRefusals(t *testing.T) {
 }
 
 func TestHandlerRequiresTheSignature(t *testing.T) {
-	v := loadVectors(t)
-	h := Handler(New(v.keys(t)), NewVerifier(v.platformKey(t)),
+	v := loadP384Vectors(t)
+	h := Handler(v.signer(t), NewVerifier(loadVectors(t).platformKey(t)),
 		HandlerOptions{Path: "/sign"})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	status, out := post(t, srv.URL+"/sign", v.Documents.Request)
-	if status != 401 || !strings.Contains(out["error"].(string), "signature") {
-		t.Errorf("unsigned: %d %v", status, out)
+	status, data := post(t, srv.URL+"/sign", v.Documents.Request)
+	if status != 401 || !strings.Contains(string(data), "signature") {
+		t.Errorf("unsigned: %d %s", status, data)
 	}
 }

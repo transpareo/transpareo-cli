@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -25,26 +28,20 @@ func TestSignerKeygenWritesKeysAndPrintsPublicHalves(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("keygen: %d %s%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "P-256 public key") ||
-		strings.Count(out, "-----BEGIN PUBLIC KEY-----") != 2 {
+	if !strings.Contains(out, "P-384 public key") ||
+		strings.Count(out, "-----BEGIN PUBLIC KEY-----") != 1 {
 		t.Errorf("out = %s", out)
 	}
-	for _, name := range []string{"p256.pem", "ed25519.pem"} {
-		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Windows has no owner-only mode to check.
-		if perm := info.Mode().Perm(); perm != 0o600 &&
-			runtime.GOOS != "windows" {
-			t.Errorf("%s mode = %o", name, perm)
-		}
+	info, err := os.Stat(filepath.Join(dir, "p384.pem"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := signer.LoadP256(filepath.Join(dir, "p256.pem")); err != nil {
-		t.Error(err)
+	// Windows has no owner-only mode to check.
+	if perm := info.Mode().Perm(); perm != 0o600 &&
+		runtime.GOOS != "windows" {
+		t.Errorf("p384.pem mode = %o", perm)
 	}
-	if _, err := signer.LoadEd25519(filepath.Join(dir,
-		"ed25519.pem")); err != nil {
+	if _, err := signer.Load(filepath.Join(dir, "p384.pem")); err != nil {
 		t.Error(err)
 	}
 
@@ -54,19 +51,19 @@ func TestSignerKeygenWritesKeysAndPrintsPublicHalves(t *testing.T) {
 		t.Errorf("without --force: %d %s%s", code, out, errOut)
 	}
 	h.terminal = false
-	before, _ := os.ReadFile(filepath.Join(dir, "p256.pem"))
+	before, _ := os.ReadFile(filepath.Join(dir, "p384.pem"))
 	out, _, code = h.run("signer", "keygen", "--dir", dir, "--force", "--json")
 	if code != 0 {
 		t.Fatalf("with --force: %d %s", code, out)
 	}
-	after, _ := os.ReadFile(filepath.Join(dir, "p256.pem"))
+	after, _ := os.ReadFile(filepath.Join(dir, "p384.pem"))
 	if string(before) == string(after) {
 		t.Error("--force kept the old key")
 	}
 	var report map[string]map[string]string
 	if err := json.Unmarshal([]byte(out), &report); err != nil ||
-		report["p256"]["path"] != filepath.Join(dir, "p256.pem") ||
-		!strings.HasPrefix(report["ed25519"]["publicKey"], "-----BEGIN") {
+		report["p384"]["path"] != filepath.Join(dir, "p384.pem") ||
+		!strings.HasPrefix(report["p384"]["publicKey"], "-----BEGIN") {
 		t.Errorf("json = %s (%v)", out, err)
 	}
 }
@@ -111,7 +108,8 @@ func TestSignerServeSignsAndStops(t *testing.T) {
 			"--listen", "127.0.0.1:0", "--dir", dir})
 	}()
 	url := waitForURL(t, stderr, done)
-	body := `{"snapshots":[{"kind":"test","body":"{}","proofs":[{"a":1}]}]}`
+	body := `{"snapshots":[{"kind":"test","body":"{}","proofs":[` +
+		`{"cryptosuite":"ecdsa-jcs-2019"}]}]}`
 	resp, err := http.Post(url, "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +136,7 @@ func TestSignerServeSignsAndStops(t *testing.T) {
 func TestSignerServeNeedsKeysAndAPlatformKey(t *testing.T) {
 	h := newHarness(t)
 	out, errOut, code := h.run("signer", "serve", "--allow-unsigned",
-		"--p256-key", filepath.Join(t.TempDir(), "none.pem"))
+		"--dir", t.TempDir())
 	if code != 1 || !strings.Contains(out, "signer keygen") {
 		t.Errorf("missing key: %d %s%s", code, out, errOut)
 	}
@@ -152,13 +150,37 @@ func TestSignerServeNeedsKeysAndAPlatformKey(t *testing.T) {
 		t.Errorf("half a TLS pair: %d %s%s", code, out, errOut)
 	}
 
-	// --dir names both key files; a named file wins over it.
+	// The flags that named a P-256 and an Ed25519 key file are
+	// refused, and the refusal names the file serve reads.
+	for _, flag := range []string{"--p256-key", "--ed25519-key"} {
+		out, errOut, code = h.run("signer", "serve", "--allow-unsigned",
+			"--dir", t.TempDir(), flag, "named.pem")
+		if code != 2 || !strings.Contains(out, "p384.pem") {
+			t.Errorf("%s: %d %s%s", flag, code, out, errOut)
+		}
+	}
+}
+
+// TestSignerServeRefusesAKeyOfAnEarlierSigner proves a P-256 key
+// in the place of the workspace key stops serve with the advice
+// to generate a new key.
+func TestSignerServeRefusesAKeyOfAnEarlierSigner(t *testing.T) {
+	h := newHarness(t)
 	dir := t.TempDir()
-	named := filepath.Join(dir, "named.pem")
-	out, errOut, code = h.run("signer", "serve", "--allow-unsigned",
-		"--dir", dir, "--p256-key", named)
-	if code != 1 || !strings.Contains(errorMessage(t, out), named) {
-		t.Errorf("--dir with --p256-key: %d %s%s", code, out, errOut)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "p384.pem")
+	if err := signer.WritePrivateKey(path, p256, false); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := h.run("signer", "serve", "--allow-unsigned",
+		"--dir", dir)
+	message := errorMessage(t, out)
+	if code != 1 || !strings.Contains(message, "P-256 key") ||
+		!strings.Contains(message, "signer keygen") {
+		t.Errorf("a P-256 key: %d %s%s", code, out, errOut)
 	}
 }
 
@@ -172,11 +194,11 @@ func TestSignerServeReadsTheEnvironment(t *testing.T) {
 	h.env["TRANSPAREO_SIGNER_LISTEN"] = "127.0.0.1:0"
 	h.env["TRANSPAREO_SIGNER_HOST"] = "signer.example.com"
 
-	// The key files are looked for under the directory the
+	// The key file is looked for under the directory the
 	// environment names.
 	out, errOut, code := h.run("signer", "serve", "--allow-unsigned")
 	if code != 1 || !strings.Contains(errorMessage(t, out),
-		filepath.Join(dir, "p256.pem")) {
+		filepath.Join(dir, "p384.pem")) {
 		t.Errorf("TRANSPAREO_SIGNER_DIR: %d %s%s", code, out, errOut)
 	}
 
@@ -185,7 +207,7 @@ func TestSignerServeReadsTheEnvironment(t *testing.T) {
 	out, errOut, code = h.run("signer", "serve", "--allow-unsigned",
 		"--dir", other)
 	if code != 1 || !strings.Contains(errorMessage(t, out),
-		filepath.Join(other, "p256.pem")) {
+		filepath.Join(other, "p384.pem")) {
 		t.Errorf("--dir over the environment: %d %s%s", code, out, errOut)
 	}
 

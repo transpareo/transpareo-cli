@@ -132,7 +132,7 @@ func writeRotation(t *testing.T, w http.ResponseWriter,
 func signedPost(t *testing.T, url string, key ed25519.PrivateKey) int {
 	t.Helper()
 	body := []byte(`{"snapshots":[{"kind":"test","body":"{}",` +
-		`"proofs":[{"a":1}]}]}`)
+		`"proofs":[{"cryptosuite":"ecdsa-jcs-2019"}]}]}`)
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	nonce := fmt.Sprintf("%s-%x", timestamp,
 		key.Public().(ed25519.PublicKey)[:4])

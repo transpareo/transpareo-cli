@@ -1,50 +1,65 @@
 package signer
 
 import (
+	"bytes"
 	"crypto/ecdsa"
-	"crypto/sha256"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/transpareo/transpareo-cli/pkg/transpareo/signer/internal/base58"
 )
 
-// TestDocumentsMatchThePlatformByteForByte proves the Ed25519
-// proof values equal what the platform's own code produced for
-// the same keys, body and proof configurations; Ed25519 is
-// deterministic, so a differing hash data or encoding would
-// show as a different value.
-func TestDocumentsMatchThePlatformByteForByte(t *testing.T) {
-	v := loadVectors(t)
-	var req DocumentsRequest
-	if err := json.Unmarshal([]byte(v.Documents.Request), &req); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := New(v.keys(t)).SignDocuments(&req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Signatures) != 1 || resp.Signatures[0].Kind != "test" {
-		t.Fatalf("signatures = %+v", resp.Signatures)
-	}
-	got := resp.Signatures[0].ProofValues
-	if len(got) != len(v.Documents.ProofValues) {
-		t.Fatalf("%d proof values, want %d", len(got),
-			len(v.Documents.ProofValues))
-	}
-	for i := range got {
-		if got[i] != v.Documents.ProofValues[i] {
-			t.Errorf("proof value %d:\n got %s\nwant %s", i, got[i],
-				v.Documents.ProofValues[i])
+// TestPlatformProofValuesVerify checks the proof values the
+// platform's code made: 96 bytes of r and s behind "z", ES384
+// over the hash data, under the key of the vectors.
+func TestPlatformProofValuesVerify(t *testing.T) {
+	v := loadP384Vectors(t)
+	pub := &v.key(t).PublicKey
+	for i, snap := range v.Documents.Snapshots {
+		for j, proof := range snap.Proofs {
+			sig := proofValueBytes(t, proof.ProofValue)
+			if !verifyES384(pub, unbase64(t, proof.HashData), sig) {
+				t.Errorf("snapshot %d, proof %d: the platform's proof value "+
+					"(%d bytes) does not verify", i, j, len(sig))
+			}
 		}
 	}
 }
 
-func TestDocumentsRefuseEmptyRequests(t *testing.T) {
-	s := New(loadVectors(t).keys(t))
+// TestDocumentsAnswerVerifiesOverThePlatformsHashData signs the
+// request as posted and verifies every answer over the hash data
+// the platform computed for it. No ECDSA signature repeats, so
+// the values themselves differ from the platform's.
+func TestDocumentsAnswerVerifiesOverThePlatformsHashData(t *testing.T) {
+	v := loadP384Vectors(t)
+	resp, err := v.signer(t).SignDocuments(v.documentsRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Signatures) != len(v.Documents.Snapshots) {
+		t.Fatalf("signatures = %+v", resp.Signatures)
+	}
+	pub := &v.key(t).PublicKey
+	for i, want := range v.Documents.Snapshots {
+		got := resp.Signatures[i]
+		if got.Kind != want.Kind || len(got.ProofValues) != len(want.Proofs) {
+			t.Fatalf("snapshot %d: %+v", i, got)
+		}
+		for j, value := range got.ProofValues {
+			sig := proofValueBytes(t, value)
+			if !verifyES384(pub, unbase64(t, want.Proofs[j].HashData), sig) {
+				t.Errorf("snapshot %d, proof %d: the answer (%d bytes) does "+
+					"not verify over the platform's hash data", i, j, len(sig))
+			}
+		}
+	}
+}
+
+func TestDocumentsRefusals(t *testing.T) {
+	s := loadP384Vectors(t).signer(t)
 	if _, err := s.SignDocuments(&DocumentsRequest{}); err == nil {
 		t.Error("no snapshots was accepted")
 	}
@@ -58,84 +73,125 @@ func TestDocumentsRefuseEmptyRequests(t *testing.T) {
 	if err == nil {
 		t.Error("a proof configuration that is not JSON was accepted")
 	}
-	if _, err := New(&Keys{}).SignDocuments(&DocumentsRequest{}); err == nil ||
-		!strings.Contains(err.Error(), "Ed25519") {
-		t.Errorf("without a key: %v", err)
+}
+
+// TestDocumentsRefuseAnotherCryptosuite proves a proof
+// configuration is signed only when it names the suite the key
+// signs under: a proof naming another suite would verify nowhere.
+func TestDocumentsRefuseAnotherCryptosuite(t *testing.T) {
+	s := loadP384Vectors(t).signer(t)
+	var eddsa DocumentsRequest
+	body := loadVectors(t).SignedRequest.Body
+	if err := json.Unmarshal([]byte(body), &eddsa); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.SignDocuments(&eddsa)
+	if err == nil || !strings.Contains(err.Error(), "eddsa-jcs-2022") ||
+		!strings.Contains(err.Error(), CryptosuiteDocuments) {
+		t.Errorf("eddsa-jcs-2022: %v", err)
+	}
+	_, err = s.SignDocuments(&DocumentsRequest{Snapshots: []Snapshot{{
+		Kind: "x", Body: "{}", Proofs: []json.RawMessage{[]byte(`{"a":1}`)}}}})
+	if err == nil || !strings.Contains(err.Error(), CryptosuiteDocuments) {
+		t.Errorf("no cryptosuite: %v", err)
 	}
 }
 
-// TestBaseTupleLayoutMatchesThePlatform verifies the base
-// signature the platform's code made over its own tuple with
-// the layout this package builds, so the 99 bytes agree.
-func TestBaseTupleLayoutMatchesThePlatform(t *testing.T) {
-	v := loadVectors(t)
-	keys := v.keys(t)
-	proofHash, _ := base64.StdEncoding.DecodeString(v.BaseProof.ProofHash)
-	mandatoryHash, _ := base64.StdEncoding.DecodeString(
-		v.BaseProof.MandatoryHash)
-	multikey, _ := base64.StdEncoding.DecodeString(v.BaseProof.ScopedMultikey)
-	sig, _ := base64.StdEncoding.DecodeString(v.BaseProof.BaseSignature)
-	tuple := BaseTuple(proofHash, multikey, mandatoryHash)
-	if len(tuple) != 99 || !verifyES256(&keys.P256.PublicKey, tuple, sig) {
-		t.Errorf("the platform's base signature does not verify over the "+
-			"tuple (%d bytes)", len(tuple))
-	}
-	if len(multikey) != 35 || multikey[0] != 0x80 || multikey[1] != 0x24 {
+// TestMultikeyMatchesThePlatformByteForByte renders the key of
+// the vectors as the platform publishes it: 0x81 0x24 and the
+// 49-byte compressed point, base58btc behind "z".
+func TestMultikeyMatchesThePlatformByteForByte(t *testing.T) {
+	v := loadP384Vectors(t)
+	multikey := Multikey(&v.key(t).PublicKey)
+	if len(multikey) != 51 || multikey[0] != 0x81 || multikey[1] != 0x24 {
 		t.Errorf("multikey = %x", multikey)
 	}
+	if got := "z" + base58.Encode(multikey); got != v.PublicKeyMultibase {
+		t.Errorf("multibase\n got %s\nwant %s", got, v.PublicKeyMultibase)
+	}
 }
 
-// TestBaseProofRoundTrip signs a base proof and verifies every
-// component the way the platform does: the base signature with
-// the workspace key over the tuple, each statement with the
-// proof-scoped key taken from the multikey.
+// TestBaseTupleMatchesThePlatformByteForByte builds the 147
+// bytes the workspace key signs and verifies what the platform's
+// code signed: the base signature over the tuple, and every
+// statement signature under the proof-scoped key.
+func TestBaseTupleMatchesThePlatformByteForByte(t *testing.T) {
+	v := loadP384Vectors(t)
+	multikey := unbase64(t, v.BaseProof.ScopedMultikey)
+	tuple := BaseTuple(unbase64(t, v.BaseProof.ProofHash), multikey,
+		unbase64(t, v.BaseProof.MandatoryHash))
+	if len(tuple) != 147 || !bytes.Equal(tuple,
+		unbase64(t, v.BaseProof.BaseTuple)) {
+		t.Fatalf("the tuple is %d bytes and differs from the platform's",
+			len(tuple))
+	}
+	if !verifyES384(&v.key(t).PublicKey, tuple,
+		unbase64(t, v.BaseProof.BaseSignature)) {
+		t.Error("the platform's base signature does not verify")
+	}
+	scoped := publicKeyFromMultikey(t, multikey)
+	if len(v.BaseProof.Signatures) != len(v.BaseProof.NonMandatory) {
+		t.Fatalf("%d signatures for %d statements",
+			len(v.BaseProof.Signatures), len(v.BaseProof.NonMandatory))
+	}
+	for i, statement := range v.BaseProof.NonMandatory {
+		if !verifyES384(scoped, []byte(statement),
+			unbase64(t, v.BaseProof.Signatures[i])) {
+			t.Errorf("the platform's signature of statement %d does not "+
+				"verify", i)
+		}
+	}
+}
+
+// TestBaseProofRoundTrip signs the base proof request as posted
+// and verifies every component the way the platform does: the
+// base signature with the workspace key over the tuple, each
+// statement with the proof-scoped key taken from the multikey.
 func TestBaseProofRoundTrip(t *testing.T) {
-	v := loadVectors(t)
-	keys := v.keys(t)
-	req := &BaseProofRequest{Cryptosuite: CryptosuiteBaseProof,
-		BaseProof: v.BaseProof2()}
-	resp, err := New(keys).SignBaseProof(req)
+	v := loadP384Vectors(t)
+	req := v.baseProofRequest(t)
+	if len(req.BaseProof.NonMandatory) != len(v.BaseProof.NonMandatory) ||
+		req.BaseProof.NonMandatory[0] != v.BaseProof.NonMandatory[0] {
+		t.Fatalf("the posted statements differ from the vectors: %q",
+			req.BaseProof.NonMandatory)
+	}
+	resp, err := v.signer(t).SignBaseProof(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := resp.BaseProof
-	publicKey, _ := base64.StdEncoding.DecodeString(c.PublicKey)
-	baseSig, _ := base64.StdEncoding.DecodeString(c.BaseSignature)
-	proofHash, _ := base64.StdEncoding.DecodeString(v.BaseProof.ProofHash)
-	mandatoryHash, _ := base64.StdEncoding.DecodeString(
-		v.BaseProof.MandatoryHash)
-	if len(publicKey) != 35 || publicKey[0] != 0x80 || publicKey[1] != 0x24 {
-		t.Fatalf("public key = %x", publicKey)
-	}
-	if !verifyES256(&keys.P256.PublicKey,
-		BaseTuple(proofHash, publicKey, mandatoryHash), baseSig) {
+	publicKey := unbase64(t, c.PublicKey)
+	scoped := publicKeyFromMultikey(t, publicKey)
+	tuple := BaseTuple(unbase64(t, v.BaseProof.ProofHash), publicKey,
+		unbase64(t, v.BaseProof.MandatoryHash))
+	if len(tuple) != 147 || !verifyES384(&v.key(t).PublicKey, tuple,
+		unbase64(t, c.BaseSignature)) {
 		t.Error("the base signature does not verify with the workspace key")
 	}
-	scoped := publicKeyFromMultikey(t, publicKey)
 	if len(c.Signatures) != len(v.BaseProof.NonMandatory) {
 		t.Fatalf("%d signatures for %d statements", len(c.Signatures),
 			len(v.BaseProof.NonMandatory))
 	}
 	for i, statement := range v.BaseProof.NonMandatory {
-		sig, _ := base64.StdEncoding.DecodeString(c.Signatures[i])
-		if !verifyES256(scoped, []byte(statement), sig) {
+		if !verifyES384(scoped, []byte(statement),
+			unbase64(t, c.Signatures[i])) {
 			t.Errorf("statement %d does not verify with the scoped key", i)
 		}
 	}
 	// A second proof gets a key of its own.
-	again, _ := New(keys).SignBaseProof(req)
+	again, _ := v.signer(t).SignBaseProof(req)
 	if again.BaseProof.PublicKey == c.PublicKey {
 		t.Error("the proof-scoped key was reused")
 	}
 }
 
 func TestBaseProofRefusals(t *testing.T) {
-	v := loadVectors(t)
-	s := New(v.keys(t))
+	v := loadP384Vectors(t)
+	s := v.signer(t)
 	cases := map[string]*BaseProofRequest{
-		"cryptosuite": {Cryptosuite: "eddsa-jcs-2022",
-			BaseProof: v.BaseProof2()},
-		"proof hash": {Cryptosuite: CryptosuiteBaseProof,
+		"cryptosuite": {Cryptosuite: CryptosuiteDocuments,
+			BaseProof: v.baseProofRequest(t).BaseProof},
+		"short hash": {Cryptosuite: CryptosuiteBaseProof,
 			BaseProof: BaseProof{ProofHash: "AAAA",
 				MandatoryHash: v.BaseProof.MandatoryHash}},
 		"base64": {Cryptosuite: CryptosuiteBaseProof,
@@ -147,52 +203,60 @@ func TestBaseProofRefusals(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := New(&Keys{}).SignBaseProof(cases["cryptosuite"]); err == nil ||
-		!strings.Contains(err.Error(), "P-256") {
-		t.Errorf("without a key: %v", err)
+}
+
+// TestBaseProofRefusesSHA256Hashes proves a 32-byte hash, what a
+// platform signing on P-256 sends, is refused in either place.
+func TestBaseProofRefusesSHA256Hashes(t *testing.T) {
+	v := loadP384Vectors(t)
+	s := v.signer(t)
+	sha256Hash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for name, base := range map[string]BaseProof{
+		"proof_hash": {ProofHash: sha256Hash,
+			MandatoryHash: v.BaseProof.MandatoryHash},
+		"mandatory_hash": {ProofHash: v.BaseProof.ProofHash,
+			MandatoryHash: sha256Hash},
+	} {
+		_, err := s.SignBaseProof(&BaseProofRequest{
+			Cryptosuite: CryptosuiteBaseProof, BaseProof: base})
+		if err == nil || !strings.Contains(err.Error(), name+" is 32 bytes") ||
+			!strings.Contains(err.Error(), "48") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
-func TestProofValueEncoding(t *testing.T) {
-	keys := loadVectors(t).keys(t)
-	value := ProofValue(keys.Ed25519, HashData([]byte("{}"),
-		make([]byte, sha256.Size)))
-	if !strings.HasPrefix(value, "z") {
-		t.Fatalf("value = %s", value)
-	}
-	raw, err := base58.Decode(value[1:])
-	if err != nil || len(raw) != 64 {
-		t.Errorf("decoded %d bytes, err %v", len(raw), err)
-	}
-}
-
-// BaseProof2 answers the vector's base proof as a request body.
-func (v *vectors) BaseProof2() BaseProof {
-	return BaseProof{ProofHash: v.BaseProof.ProofHash,
-		MandatoryHash: v.BaseProof.MandatoryHash,
-		NonMandatory:  v.BaseProof.NonMandatory}
-}
-
-func verifyES256(pub *ecdsa.PublicKey, data, sig []byte) bool {
-	if len(sig) != 64 {
-		return false
-	}
-	sum := sha256.Sum256(data)
-	return ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(sig[:32]),
-		new(big.Int).SetBytes(sig[32:]))
-}
-
-func publicKeyFromMultikey(t *testing.T, multikey []byte) *ecdsa.PublicKey {
-	t.Helper()
-	x, y := decompressP256(multikey[2:])
-	if x == nil {
-		t.Fatal("the multikey does not decompress to a P-256 point")
-	}
-	uncompressed := append([]byte{0x04}, x.FillBytes(make([]byte, 32))...)
-	uncompressed = append(uncompressed, y.FillBytes(make([]byte, 32))...)
-	pub, err := ecdsa.ParseUncompressedPublicKey(p256Curve(), uncompressed)
+// TestNewRefusesEveryOtherKey proves no signer exists over a key
+// on another curve, a key of another kind, or no key.
+func TestNewRefusesEveryOtherKey(t *testing.T) {
+	old := loadVectors(t)
+	p256, err := ParsePrivateKey([]byte(old.P256PrivatePEM))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pub
+	if _, err := New(p256.(*ecdsa.PrivateKey)); err == nil ||
+		!strings.Contains(err.Error(), "P-256") {
+		t.Errorf("P-256: %v", err)
+	}
+	if _, err := New(nil); err == nil {
+		t.Error("no key was accepted")
+	}
+	ed, err := ParsePrivateKey([]byte(old.Ed25519PrivatePEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := P384Key(ed.(ed25519.PrivateKey)); err == nil ||
+		!strings.Contains(err.Error(), "Ed25519") {
+		t.Errorf("Ed25519: %v", err)
+	}
+}
+
+func TestSignES384RefusesAnotherCurve(t *testing.T) {
+	p256, err := ParsePrivateKey([]byte(loadVectors(t).P256PrivatePEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignES384(p256.(*ecdsa.PrivateKey), []byte("x")); err == nil {
+		t.Error("a P-256 key signed ES384")
+	}
 }

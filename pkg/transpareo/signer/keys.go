@@ -12,29 +12,21 @@ import (
 	"os"
 )
 
-// Keys are the two private keys of a workspace: P-256 for the
-// passport's selective-disclosure proof, Ed25519 for whole-
-// document proofs.
-type Keys struct {
-	P256    *ecdsa.PrivateKey
-	Ed25519 ed25519.PrivateKey
-}
+// keygenAdvice tells the customer what to do with a key file
+// the signer refuses.
+const keygenAdvice = "the signer signs with a P-384 key only, so generate " +
+	"a new key with `transpareo signer keygen` and register its public " +
+	"key in the application manager"
 
-// Generate mints both keys.
-func Generate() (*Keys, error) {
-	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	_, ed, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	return &Keys{P256: p256, Ed25519: ed}, nil
+// Generate mints the workspace key: ECDSA on P-384, the one key
+// that signs both the passport's selective-disclosure proof and
+// whole-document proofs.
+func Generate() (*ecdsa.PrivateKey, error) {
+	return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 }
 
 // ParsePrivateKey reads a PEM private key: PKCS#8 as keygen
-// writes it, or the SEC 1 form of an OpenSSL-made P-256 key.
+// writes it, or the SEC 1 form of an OpenSSL-made EC key.
 func ParsePrivateKey(data []byte) (any, error) {
 	block, _ := pem.Decode(data)
 	if block == nil {
@@ -49,30 +41,44 @@ func ParsePrivateKey(data []byte) (any, error) {
 	return nil, fmt.Errorf("unexpected PEM block %q", block.Type)
 }
 
-// LoadP256 reads the P-256 private key at path.
-func LoadP256(path string) (*ecdsa.PrivateKey, error) {
+// Load reads the workspace key at path. A key on P-256 or
+// Ed25519, as earlier signers held them, is refused with what
+// the file holds and how to replace it.
+func Load(path string) (*ecdsa.PrivateKey, error) {
 	key, err := loadKey(path)
 	if err != nil {
 		return nil, err
 	}
+	p384, err := P384Key(key)
+	if err != nil {
+		return nil, fmt.Errorf("%s holds %s; %s", path, keyKind(key),
+			keygenAdvice)
+	}
+	return p384, nil
+}
+
+// P384Key answers key as the ECDSA P-384 private key the signer
+// takes, and refuses every other key by its kind.
+func P384Key(key any) (*ecdsa.PrivateKey, error) {
 	ec, ok := key.(*ecdsa.PrivateKey)
-	if !ok || ec.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("%s: not a P-256 key", path)
+	if !ok || ec == nil || ec.Curve != elliptic.P384() {
+		return nil, fmt.Errorf("the signer takes a P-384 key, got %s",
+			keyKind(key))
 	}
 	return ec, nil
 }
 
-// LoadEd25519 reads the Ed25519 private key at path.
-func LoadEd25519(path string) (ed25519.PrivateKey, error) {
-	key, err := loadKey(path)
-	if err != nil {
-		return nil, err
+// keyKind names a private key for a refusal: "a P-256 key".
+func keyKind(key any) string {
+	switch k := key.(type) {
+	case *ecdsa.PrivateKey:
+		if k != nil {
+			return "a " + k.Curve.Params().Name + " key"
+		}
+	case ed25519.PrivateKey:
+		return "an Ed25519 key"
 	}
-	ed, ok := key.(ed25519.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("%s: not an Ed25519 key", path)
-	}
-	return ed, nil
+	return "no key it can use"
 }
 
 func loadKey(path string) (any, error) {
