@@ -1,6 +1,6 @@
 # Command reference
 
-Every command of `transpareo`, generated from API specification 2.41.1. `--help` on any command prints the same example and permission key.
+Every command of `transpareo`, generated from API specification 2.72.16. `--help` on any command prints the same example and permission key.
 
 | Option on every command | What it does |
 |---|---|
@@ -665,7 +665,7 @@ transpareo dpps delete <id> --yes
 
 ### transpareo dpps dynamic-data update
 
-Update dynamic data.
+Update changing values (e.g. battery health).
 
 ```sh
 transpareo dpps dynamic-data update <id>
@@ -712,6 +712,20 @@ transpareo dpps events list <id> --version <version>
 | `--version` \<n\> | Return only the events sealed into this version |
 
 `GET /dpps/{id}/events` · operation `list_dpp_events` · permission `dpp_history`
+
+### transpareo dpps file
+
+Read a restricted file of a passport.
+
+```sh
+transpareo dpps file <code> <name>
+```
+
+| Option | What it does |
+|---|---|
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+
+`GET /dpps/{code}/files/{name}` · operation `get_dpp_file` · permission `dpp_read`
 
 ### transpareo dpps get
 
@@ -1083,7 +1097,7 @@ transpareo grants create --file body.json
 
 ## Help
 
-The help articles the application manager shows a person: how something is done on the screens, in the reader's language.
+The help articles the Application Manager shows a person: how something is done on the screens, in the reader's language.
 
 ### transpareo articles get
 
@@ -1122,7 +1136,7 @@ transpareo articles list --term <term>
 
 ## Imports
 
-Spreadsheet imports: upload, map the columns, validate, execute, revert.
+Spreadsheet imports: upload, map the columns, validate, execute, revert, run again.
 
 ### transpareo imports create
 
@@ -1134,6 +1148,7 @@ transpareo imports create --file <path>
 
 | Option | What it does |
 |---|---|
+| `--content-locale` \<value\> | The language of the file's texts, as 'contentLocale' of 'ImportMappingsInput' says; absent, the upload recognises it |
 | `--data-type` \<value\> |  |
 | `--file` \<value\> | path of the file to upload; The spreadsheet, at most 50 MB, 100000 rows and 2000000 cells |
 | `--mappings` \<value\> | The mapping of 'ImportMappingsInput', sent as nested form fields (JSON) |
@@ -1233,6 +1248,21 @@ transpareo imports map 12 --accept-suggestions
 
 `PUT /imports/{id}/mappings` · operation `map_import` · permission `import_access`
 
+### transpareo imports rerun
+
+Run an import again.
+
+```sh
+transpareo imports rerun <id>
+```
+
+| Option | What it does |
+|---|---|
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--wait` | poll the statusUrl until the work is done |
+
+`POST /imports/{id}/rerun` · operation `rerun_import` · permission `import_access`
+
 ### transpareo imports revert
 
 Revert an import.
@@ -1312,7 +1342,24 @@ transpareo imports validate <id>
 
 ## Lots
 
-The lots batch and item passports freeze from, created with the first passport that names them once the product passes every other required readiness check.
+The lots batch and item passports freeze from, created with the first passport that names them once the product passes every other required readiness check, and the serial numbers a lot holds, which a scan of a tag resolves to its passport.
+
+### transpareo lots codes list
+
+List the codes of a lot's tags.
+
+```sh
+transpareo lots codes list <id>
+transpareo lots codes list <id> --page <page>
+```
+
+| Option | What it does |
+|---|---|
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--page` \<n\> | Page number |
+| `--per-page` \<n\> | Rows per page (default: 100, max: 1000) |
+
+`GET /lots/{id}/codes` · operation `list_lot_codes` · permission `dpp_read`
 
 ### transpareo lots get
 
@@ -1344,10 +1391,61 @@ transpareo lots list --product-id <product_id>
 | `--page` \<n\> | Page number |
 | `--per-page` \<n\> | Records per page (default: 100, max: 500) |
 | `--product-id` \<n\> | Keep only the lots of this product |
+| `--serial` \<value\> | Keep only the lot of 'product_id' holding this serial number ('POST /lots/{id}/serials') |
 | `--sort` \<value\> | '-updated_at' lists the latest change first, '-created_at' the newest record first; ties fall to the id. Left out, the list keeps its own order. The camelCase spelling ('-updatedAt') reads the same. Any other value answers 422 'SORT_INVALID'. The guide's section "Sorting and polling" says how to poll with it. |
 | `--updated-since` \<value\> | Keep the records changed at this ISO 8601 time or later, the time itself included, so a record at the bound comes back on the next poll. A time without a zone is UTC. A value that is no time answers 422 'SINCE_FILTER_INVALID'. |
 
 `GET /lots` · operation `list_lots` · permission `dpp_read`
+
+### transpareo lots serials create
+
+Add serial numbers to a lot.
+
+```sh
+transpareo lots serials create <id>
+transpareo lots serials create <id> --file body.json
+```
+
+| Option | What it does |
+|---|---|
+| `--file` \<value\> | request body from a file, or - for standard input |
+| `--idempotency-key` \<value\> | makes the call safe to repeat: the same key within a day answers the result of the first call (default: random) |
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--set` \<value\>... | body field as key=value, nested with dots (repeatable) |
+
+`POST /lots/{id}/serials` · operation `create_lot_serials` · permission `product_access`
+
+### transpareo lots serials delete
+
+Remove serial numbers from a lot.
+
+```sh
+transpareo lots serials delete <id> <entryId>
+transpareo lots serials delete <id> <entryId> --yes
+```
+
+| Option | What it does |
+|---|---|
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+
+`DELETE /lots/{id}/serials/{entryId}` · operation `delete_lot_serials` · permission `product_access` · cannot be undone, needs `--yes`
+
+### transpareo lots serials list
+
+List the serial numbers of a lot.
+
+```sh
+transpareo lots serials list <id>
+transpareo lots serials list <id> --page <page>
+```
+
+| Option | What it does |
+|---|---|
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--page` \<n\> | Page number |
+| `--per-page` \<n\> | Records per page (default: 100, max: 500) |
+
+`GET /lots/{id}/serials` · operation `list_lot_serials` · permission `dpp_read`
 
 ## Mediafiles
 
@@ -1363,10 +1461,16 @@ transpareo mediafiles create --file <path> --upload <path>
 
 | Option | What it does |
 |---|---|
-| `--file` \<value\> | path of the file to upload; Image file to upload |
+| `--document-type` \<value\> | What the document is, one of the codes the Mediafile schema lists |
+| `--file` \<value\> | path of the file to upload; File to upload |
+| `--issuer` \<value\> | Who issued the document |
 | `--name` \<value\> | Optional display name |
+| `--number` \<value\> | The number the issuer gave the document |
 | `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--public` \<value\> | False keeps the bytes in the protected store (default true) |
 | `--upload` \<value\> | path of the file to upload; The same file under the name the model uses; send either this or 'mediafile[file]' |
+| `--valid-from` \<value\> | The first day the document holds |
+| `--valid-until` \<value\> | The last day the document holds, not before validFrom |
 
 `POST /mediafiles` · operation `create_mediafile` · any consumer token
 
@@ -1402,6 +1506,23 @@ transpareo mediafiles list --page <page>
 
 `GET /mediafiles` · operation `list_mediafiles` · any consumer token
 
+### transpareo mediafiles update
+
+Update a mediafile.
+
+```sh
+transpareo mediafiles update <id>
+transpareo mediafiles update <id> --file body.json
+```
+
+| Option | What it does |
+|---|---|
+| `--file` \<value\> | request body from a file, or - for standard input |
+| `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--set` \<value\>... | body field as key=value, nested with dots (repeatable) |
+
+`PUT /mediafiles/{id}` · operation `update_mediafile` · any consumer token
+
 ## Permalinks
 
 Resolve permalink paths to products, components, or brands.
@@ -1418,7 +1539,7 @@ transpareo permalinks resolve <path> --show <show>
 | Option | What it does |
 |---|---|
 | `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
-| `--show` \<value\> | Comma-separated property type IDs to reveal restricted properties |
+| `--show` \<value\> | Comma-separated property namespaces naming the on-demand properties to include, a bare prefix ('transpareo') or an exact term ('transpareo:capacityWh'). Served to an authenticated caller only; without authentication the on-demand properties stay out. |
 
 `GET /permalinks/{path}` · operation `resolve_permalink` · no permission needed, the endpoint is public
 
@@ -1517,7 +1638,7 @@ transpareo products get <id> --show <show>
 |---|---|
 | `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
 | `--raw` | Return raw property values instead of rendered HTML |
-| `--show` \<value\> | Comma-separated property type IDs to reveal restricted properties |
+| `--show` \<value\> | Comma-separated property namespaces naming the on-demand properties to include, a bare prefix ('transpareo') or an exact term ('transpareo:capacityWh'). Served to an authenticated caller only; without authentication the on-demand properties stay out. |
 
 `GET /products/{id}` · operation `get_product` · permission `product_access`
 
@@ -1861,11 +1982,14 @@ Complete a task.
 
 ```sh
 transpareo tasks complete <id>
+transpareo tasks complete <id> --file body.json
 ```
 
 | Option | What it does |
 |---|---|
+| `--file` \<value\> | request body from a file, or - for standard input |
 | `-o`, `--output` \<value\> | write the answer to this file instead of standard output |
+| `--set` \<value\>... | body field as key=value, nested with dots (repeatable) |
 
 `POST /tasks/{id}/complete` · operation `complete_task` · permission `task_access`
 

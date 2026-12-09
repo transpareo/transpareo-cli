@@ -95,6 +95,15 @@ var viaCallAPIOnly = map[string]string{
 		"only",
 	"get_dpp_private_dynamic_data": "restricted tier, read on purpose " +
 		"only",
+	"get_dpp_file": "binary download, for the command line",
+	"list_lot_serials": "label data for the ERP or the label supplier; " +
+		"list_lots finds the lot of a serial number",
+	"list_lot_codes": "label data for the ERP or the label supplier; " +
+		"list_lots finds the lot of a serial number",
+	"create_lot_serials": "serial numbers come in bulk from the ERP or " +
+		"the label supplier, through a program",
+	"delete_lot_serials": "taking serial numbers off a lot stays a " +
+		"deliberate call",
 	"list_events":              "tail_events reads the feed",
 	"create_export":            "export_catalogue runs the flow",
 	"get_export":               "export_catalogue runs the flow",
@@ -108,6 +117,7 @@ var viaCallAPIOnly = map[string]string{
 	"validate_import":          "import_spreadsheet runs the flow",
 	"execute_import":           "import_spreadsheet runs the flow",
 	"revert_import":            "import_spreadsheet runs the flow",
+	"rerun_import":             "import_spreadsheet runs the flow",
 	"get_webhook":              "list_webhooks shows every field",
 	"update_webhook":           "rare; delete and create is clearer",
 	"update_task": "rewording a request is rare; the person who asked " +
